@@ -1,5 +1,0 @@
-
-> hypertube-backend@0.1.0 start:dev
-> ts-node-dev --respawn --transpile-only -r tsconfig-paths/register src/main.ts
-
-[INFO] 19:05:21 ts-node-dev ver. 2.0.0 (using ts-node ver. 10.9.2, typescript ver. 5.9.3)
