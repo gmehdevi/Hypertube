@@ -1,0 +1,15 @@
+{
+  "name": "@hypertube/shared",
+  "version": "0.1.0",
+  "description": "Shared TypeScript DTOs between frontend and backend",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist",
+    "types"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  }
+}

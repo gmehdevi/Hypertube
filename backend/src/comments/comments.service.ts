@@ -1,0 +1,144 @@
+import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Comment } from './entities/comment.entity';
+import { CreateCommentDto } from './dto/create-comment.dto';
+import { UpdateCommentDto } from './dto/update-comment.dto';
+import { Movie } from '../movies/entities/movie.entity';
+import { User } from '../users/entities/user.entity';
+import { MoviesService } from '../movies/movies.service';
+import { isUUID } from 'class-validator';
+
+@Injectable()
+export class CommentsService {
+  constructor(
+    @InjectRepository(Comment)
+    private readonly commentsRepository: Repository<Comment>,
+    @InjectRepository(Movie)
+    private readonly moviesRepository: Repository<Movie>,
+    private readonly moviesService: MoviesService,
+  ) {}
+
+  async create(dto: CreateCommentDto, author: User): Promise<Comment> {
+    const movie = await this.ensureMovieEntity(dto.movieId);
+    const comment = this.commentsRepository.create({
+      content: dto.content,
+      movie,
+      author,
+    });
+    const saved = await this.commentsRepository.save(comment);
+    await this.moviesRepository.increment({ id: movie.id }, 'commentCount', 1);
+    return this.sanitize(saved);
+  }
+
+  async findLatest(limit = 50): Promise<Comment[]> {
+    const comments = await this.commentsRepository.find({
+      order: { createdAt: 'DESC' },
+      take: limit,
+      relations: ['movie', 'author'],
+    });
+    return comments.map((c) => this.sanitize(c));
+  }
+
+  async findOne(id: string): Promise<Comment> {
+    const comment = await this.commentsRepository.findOne({ where: { id }, relations: ['movie', 'author'] });
+    if (!comment) {
+      throw new NotFoundException('Comment not found');
+    }
+    return this.sanitize(comment);
+  }
+
+  async findByMovie(movieId: string): Promise<Comment[]> {
+    const qb = this.commentsRepository
+      .createQueryBuilder('comment')
+      .leftJoinAndSelect('comment.author', 'author')
+      .leftJoinAndSelect('comment.movie', 'movie')
+      .orderBy('comment.createdAt', 'DESC')
+      .limit(200);
+
+    qb.andWhere(
+      '(movie.slug = :movieSlug OR movie.imdbId = :movieSlug OR CAST(movie.id AS text) = :movieSlug)',
+      { movieSlug: movieId },
+    );
+
+    const comments = await qb.getMany();
+    return comments.map((c) => this.sanitize(c));
+  }
+
+  async update(id: string, dto: UpdateCommentDto, user: User): Promise<Comment> {
+    const comment = await this.commentsRepository.findOne({ where: { id }, relations: ['author'] });
+    if (!comment) {
+      throw new NotFoundException('Comment not found');
+    }
+    if (comment.author.id !== user.id) {
+      throw new ForbiddenException();
+    }
+    comment.content = dto.content;
+    const saved = await this.commentsRepository.save(comment);
+    return this.sanitize(saved);
+  }
+
+  async remove(id: string, user: User): Promise<void> {
+    const comment = await this.commentsRepository.findOne({ where: { id }, relations: ['author', 'movie'] });
+    if (!comment) {
+      throw new NotFoundException('Comment not found');
+    }
+    if (comment.author.id !== user.id) {
+      throw new ForbiddenException();
+    }
+    await this.commentsRepository.delete(id);
+    await this.moviesRepository.decrement({ id: comment.movie.id }, 'commentCount', 1);
+  }
+
+  private sanitize(comment: Comment): Comment {
+    if (comment.author) {
+      const { id, username, avatarUrl, firstName, lastName } = comment.author as any;
+      (comment as any).author = { id, username, avatarUrl, firstName, lastName };
+    }
+    return comment;
+  }
+
+  private async ensureMovieEntity(movieId?: string): Promise<Movie> {
+    if (!movieId) {
+      throw new NotFoundException('Movie not found');
+    }
+    let movie: Movie | null = null;
+
+    // Try UUID lookup only if valid
+    if (isUUID(movieId)) {
+      movie = await this.moviesRepository.findOne({ where: { id: movieId } });
+      if (movie) return movie;
+    }
+
+    // Try by imdbId or slug
+    movie =
+      (await this.moviesRepository.findOne({ where: { imdbId: movieId } })) ||
+      (await this.moviesRepository.findOne({ where: { slug: movieId } }));
+    if (movie) return movie;
+
+    // Fetch external metadata and persist a minimal record so comments can attach
+    const external = await this.moviesService.findOne(movieId);
+    if (!external) {
+      throw new NotFoundException('Movie not found');
+    }
+    const toSave: Partial<Movie> = {
+      title: external.title,
+      slug: external.imdbId || external.slug || external.title,
+      year: external.year,
+      rating: external.rating,
+      runtimeMinutes: external.runtimeMinutes,
+      durationSeconds: external.durationSeconds,
+      imdbId: external.imdbId,
+      posterUrl: external.posterUrl,
+      backdropUrl: external.backdropUrl,
+      synopsis: external.synopsis,
+      genres: external.genres,
+      languages: external.languages,
+      sources: external.sources,
+      torrents: external.torrents,
+      subtitleLanguages: external.subtitleLanguages,
+    };
+    const saved = await this.moviesRepository.save(this.moviesRepository.create(toSave));
+    return saved;
+  }
+}
