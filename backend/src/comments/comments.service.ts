@@ -104,26 +104,23 @@ export class CommentsService {
     }
     let movie: Movie | null = null;
 
-    // Try UUID lookup only if valid
     if (isUUID(movieId)) {
       movie = await this.moviesRepository.findOne({ where: { id: movieId } });
       if (movie) return movie;
     }
 
-    // Try by imdbId or slug
     movie =
       (await this.moviesRepository.findOne({ where: { imdbId: movieId } })) ||
       (await this.moviesRepository.findOne({ where: { slug: movieId } }));
     if (movie) return movie;
 
-    // Fetch external metadata and persist a minimal record so comments can attach
     const external = await this.moviesService.findOne(movieId);
     if (!external) {
       throw new NotFoundException('Movie not found');
     }
     const toSave: Partial<Movie> = {
       title: external.title,
-      slug: external.imdbId || external.slug || external.title,
+      slug: movieId,
       year: external.year,
       rating: external.rating,
       runtimeMinutes: external.runtimeMinutes,
@@ -138,6 +135,7 @@ export class CommentsService {
       torrents: external.torrents,
       subtitleLanguages: external.subtitleLanguages,
     };
+    
     const saved = await this.moviesRepository.save(this.moviesRepository.create(toSave));
     return saved;
   }

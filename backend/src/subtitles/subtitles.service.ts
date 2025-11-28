@@ -29,23 +29,27 @@ export class SubtitlesService {
     movie: Movie,
     preferredLang?: string,
     fileName?: string,
-  ): Promise<void> {
+  ): Promise<string[]> {
     const langs = this.buildPreferredLangs(preferredLang);
     this.logger.log(
       `Prefetch subtitles for ${movie.id}: [${langs.join(', ')}] (pref=${preferredLang || 'n/a'})`,
     );
-
+    const success: string[] = [];
     for (const lang of langs) {
       try {
-        await this.ensureSubtitleForFile(movie, lang, fileName);
+        const file = await this.ensureSubtitleForFile(movie, lang, fileName);
+        if (file) {
+          success.push(lang.toLowerCase());
+        }
       } catch (err) {
         this.logger.debug(
           `Prefetch subtitle failed for movie=${movie.id} lang=${lang}: ${err}`,
         );
       }
     }
+    (movie as any).subtitleLanguages = success;
+    return success;
   }
-
 
   async getBestSubtitleForFile(
     movie: Movie,
@@ -182,4 +186,38 @@ export class SubtitlesService {
       return false;
     }
   }
+
+    async listExistingSubtitlesForMovie(
+      movie: Movie,
+      fileName?: string,
+    ): Promise<string[]> {
+      const baseName = fileName
+        ? path.basename(fileName, path.extname(fileName))
+        : movie.id.toString();
+  
+      try {
+        const files = await fs.promises.readdir(this.moviesPath);
+        const langs = new Set<string>();
+  
+        for (const file of files) {
+          if (!file.startsWith(baseName + '.') || !file.endsWith('.vtt')) continue;
+  
+          const langPart = file.substring(
+            baseName.length + 1,
+            file.length - '.vtt'.length,
+          );
+          if (langPart) {
+            langs.add(langPart.toLowerCase());
+          }
+        }
+  
+        return Array.from(langs);
+      } catch (err) {
+        this.logger.debug(
+          `listExistingSubtitlesForMovie failed for base=${baseName}: ${err}`,
+        );
+        return [];
+      }
+    }
+  
 }

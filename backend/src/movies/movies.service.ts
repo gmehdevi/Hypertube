@@ -54,14 +54,32 @@ export class MoviesService {
   }
 
   private item(i: any): Movie {
+    const releaseDate: string | null = i.release_date || i.first_air_date || null;
+    const year = releaseDate ? Number(String(releaseDate).slice(0, 4)) : undefined;
+
+    const runtimeMinutes: number | undefined =
+      typeof i.runtime === 'number'
+        ? i.runtime
+        : Array.isArray(i.episode_run_time) && i.episode_run_time.length > 0
+        ? i.episode_run_time[0]
+        : undefined;
+
+    const genres: string[] | undefined = Array.isArray(i.genres)
+      ? i.genres.map((g: any) => g?.name).filter(Boolean)
+      : undefined;
+  
     return {
       id: String(i.id),
       slug: String(i.id),
-      title: i.title || i.original_title,
+      title: i.title || i.original_title || i.name || i.original_name,
+      originalTitle: i.original_title || i.original_name || undefined,
       synopsis: i.overview,
       posterUrl: i.poster_path ? `https://image.tmdb.org/t/p/w500${i.poster_path}` : undefined,
       backdropUrl: i.backdrop_path ? `https://image.tmdb.org/t/p/w780${i.backdrop_path}` : undefined,
       rating: i.vote_average,
+      year,
+      runtimeMinutes,
+      genres,
       subtitleLanguages: [],
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -69,6 +87,7 @@ export class MoviesService {
       commentCount: 0,
     } as Movie;
   }
+  
 
   private async listPopular(p: number, lang?: string) {
     const res = await this.tmdb<any>('/movie/popular', { page: p, language: this.lang(lang) });
@@ -82,16 +101,27 @@ export class MoviesService {
 
   async findAll(q: QueryMoviesDto, uid?: string, lang?: string): Promise<Paginated<Movie>> {
     const page = q.page || 1;
-    const res = q.search ? await this.listSearch(q.search.trim(), page, lang) : await this.listPopular(page, lang);
-
-    const items = res.filter(m => m.title && m.posterUrl).slice(0, q.pageSize ?? 20);
+    const res: Movie[] = q.search
+      ? await this.listSearch(q.search.trim(), page, lang)
+      : await this.listPopular(page, lang);
+  
+    const items = res
+      .filter((m: Movie) => m.title && m.posterUrl)
+      .slice(0, q.pageSize ?? 20);
+  
     await this.attachStatuses(items, uid);
-
-    return { items, page, pageSize: items.length, total: 99999, hasMore: true };
+  
+    return {
+      items,
+      page,
+      pageSize: items.length,
+      total: 99999,
+      hasMore: true,
+    };
   }
+  
 
   async findOne(id: string, uid?: string, lang?: string): Promise<Movie> {
-    // 1 - local db via uuid or slug
     if (isUUID(id)) {
       const db = await this.movieRepo.findOne({ where: { id } });
       if (db) return this.attachStatus(db, uid);
@@ -113,12 +143,15 @@ export class MoviesService {
         synopsis: info.overview,
       } as Movie;
 
-      void this.subs.prefetch(movie, lang); // background subtitle fetch
+      // ⬇️ wait for subtitles and attach languages
+      await this.subs.prefetch(movie, lang);
+
       return this.attachStatus(movie, uid);
     }
 
     throw new NotFoundException('Movie not found');
   }
+
 
   async serveSubtitle(id: string, lang: string, res: Response) {
     const movie = await this.findOne(id);
