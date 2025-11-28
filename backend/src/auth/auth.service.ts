@@ -14,29 +14,33 @@ import * as nodemailer from 'nodemailer';
 
 @Injectable()
 export class AuthService {
-  private readonly mailTransporter;
+  private readonly mailTransporter: nodemailer.Transporter;
 
   constructor(
     private readonly usersService: UsersService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
   ) {
+    const host = this.configService.get<string>('MAIL_HOST', 'mail');
+    const port = Number(this.configService.get<string>('MAIL_PORT', '1025'));
+    const user = this.configService.get<string>('MAIL_USER');
+    const pass = this.configService.get<string>('MAIL_PASSWORD');
+    const secureEnv = this.configService.get<string>('MAIL_SECURE');
+
+    const secure = typeof secureEnv === 'string'
+      ? secureEnv === 'true'
+      : (port === 465);
+
     this.mailTransporter = nodemailer.createTransport({
-      host: this.configService.get<string>('MAIL_HOST', 'mail'),
-      port: this.configService.get<number>('MAIL_PORT', 1025),
-      secure: false,
-      auth: this.configService.get<string>('MAIL_USER')
-        ? {
-            user: this.configService.get<string>('MAIL_USER'),
-            pass: this.configService.get<string>('MAIL_PASSWORD'),
-          }
-        : undefined,
+      host,
+      port,
+      secure,
+      auth: user && pass ? { user, pass } : undefined,
     });
   }
 
   async register(dto: RegisterDto) {
     try {
-      // eslint-disable-next-line no-console
       console.log('AuthService.register start', {
         username: dto.username,
         email: dto.email,
@@ -51,8 +55,6 @@ export class AuthService {
       if (err?.code === '23505' || err?.message?.includes('already exists')) {
         throw new ConflictException('User with same email or username already exists');
       }
-      // Log unexpected errors to help diagnose 500s during registration
-      // eslint-disable-next-line no-console
       console.error('Registration failed:', err);
       throw err;
     }
@@ -109,7 +111,6 @@ export class AuthService {
   async forgotPassword(dto: ForgotPasswordDto) {
     const user = await this.usersService.findByEmail(dto.email);
     if (!user) {
-      // Do not leak existence
       return { success: true };
     }
     const token = crypto.randomBytes(32).toString('hex');
@@ -185,7 +186,7 @@ export class AuthService {
       body { font-family: 'Segoe UI', Arial, sans-serif; background: #f7f8fb; color: #1f2933; margin: 0; padding: 24px; }
       .card { max-width: 560px; margin: 0 auto; background: #fff; border-radius: 12px; padding: 28px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08); }
       .muted { color: #6b7280; font-size: 14px; }
-      .btn { display: inline-block; padding: 12px 18px; background: #2563eb; color: #fff; text-decoration: none; border-radius: 8px; font-weight: 600; }
+      .btn { display: inline-block; padding: 12px 18px; background: #2563eb; color: #f7f8fb; text-decoration: none; border-radius: 8px; font-weight: 600; }
       .meta { margin-top: 16px; font-size: 13px; color: #4b5563; }
       a { color: #2563eb; }
     </style>

@@ -7,10 +7,10 @@ import { SubtitlesService } from './subtitles.service';
 
 @Module({
   imports: [
-    ConfigModule,                 // for ConfigService
-    TypeOrmModule.forFeature([Movie]), // SubtitlesService uses Movie repository
+    ConfigModule,
+    TypeOrmModule.forFeature([Movie]),
   ],
   providers: [SubtitlesService],
-  exports: [SubtitlesService],    // <— so MoviesModule can use it
+  exports: [SubtitlesService], 
 })
 export class SubtitlesModule {}

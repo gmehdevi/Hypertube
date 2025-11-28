@@ -24,7 +24,7 @@ export class MoviesService {
     @InjectRepository(UserMovieStatus) private statRepo: Repository<UserMovieStatus>,
     private config: ConfigService,
     private streamSvc: StreamingService,
-    private subs: SubtitlesService,        // ← injected here
+    private subs: SubtitlesService,
   ) {
     try {
       TorrentSearchApi.enablePublicProviders();
