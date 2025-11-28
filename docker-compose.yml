@@ -23,7 +23,7 @@ services:
       - qbittorrent-config:/config
       - movies-data:/downloads
     ports:
-      - "8081:8080" # Web UI
+      - "8080:8080"
       - "6881:6881"
       - "6881:6881/udp"
 

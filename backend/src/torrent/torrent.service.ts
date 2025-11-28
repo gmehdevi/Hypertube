@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import axios, { AxiosInstance } from 'axios';
+import axios, { AxiosInstance, AxiosResponse } from 'axios';
 import { ConfigService } from '@nestjs/config';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -9,7 +9,9 @@ export class TorrentService {
   private readonly logger = new Logger(TorrentService.name);
   private readonly api: AxiosInstance;
   private readonly moviesPath: string;
+
   private cookies: string[] = [];
+  private sid: string | null = null;
 
   constructor(private readonly configService: ConfigService) {
     const host = this.configService.get<string>('QBITTORRENT_HOST', 'localhost');
@@ -20,18 +22,33 @@ export class TorrentService {
     this.api = axios.create({
       baseURL: `http://${host}:${port}/api/v2`,
       timeout: 10_000,
-      withCredentials: true,
     });
   }
 
-  // ─────────────────────────────────────────────────────────
-  // AUTH (only for operations that actually need it)
-  // ─────────────────────────────────────────────────────────
+
+  private captureCookies(res: AxiosResponse) {
+    const setCookie = (res.headers['set-cookie'] || []) as string[];
+    if (!setCookie.length) return;
+
+    this.cookies = setCookie;
+
+    const sidCookie = setCookie.find((c) => c.startsWith('SID='));
+    if (sidCookie) {
+      this.sid = sidCookie.split(';')[0]; // "SID=....."
+      this.logger.debug(`Captured qBittorrent SID cookie: ${this.sid}`);
+    } else {
+      this.logger.warn(`qBittorrent login returned no SID cookie: ${JSON.stringify(setCookie)}`);
+    }
+  }
+
+  private get authHeaders() {
+    return this.sid ? { Cookie: this.sid } : {};
+  }
+
+
 
   private async ensureSession() {
-    if (this.cookies.length > 0) {
-      return;
-    }
+    if (this.cookies.length > 0) return;
 
     const username = this.configService.get<string>('QBITTORRENT_USERNAME', 'admin');
     const password = this.configService.get<string>('QBITTORRENT_PASSWORD', 'adminadmin');
@@ -40,7 +57,6 @@ export class TorrentService {
     try {
       const res = await this.api.post('/auth/login', body, {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        // we handle non-200 manually for better logging
         validateStatus: () => true,
       });
 
@@ -52,10 +68,13 @@ export class TorrentService {
       }
 
       const setCookie = res.headers['set-cookie'] || [];
-      if (setCookie.length > 0) {
-        this.cookies = setCookie;
-        this.api.defaults.headers.Cookie = this.cookies.join('; ');
+      if (!setCookie.length) {
+        this.logger.error('qBittorrent login succeeded but no SID cookie was captured');
+        throw new Error('qBittorrent login succeeded but no SID cookie was captured');
       }
+
+      this.cookies = setCookie;
+      this.api.defaults.headers.Cookie = this.cookies.join('; ');
 
       this.logger.log('Authenticated to qBittorrent Web API');
     } catch (err: any) {
@@ -64,22 +83,14 @@ export class TorrentService {
     }
   }
 
-  // ─────────────────────────────────────────────────────────
-  // PUBLIC HEALTHCHECK
-  // ─────────────────────────────────────────────────────────
 
-  /**
-   * Healthcheck: is the qBittorrent Web API reachable?
-   * - DOES NOT depend on login.
-   * - Returns:
-   *   - version string if 200,
-   *   - "HTTP <status>" for other HTTP responses (403, 401, 500, ...),
-   *   - null only when there is a network / connection error.
-   */
   async ping(): Promise<string | null> {
     try {
+      // Make sure we are logged in and have a SID cookie
+      await this.ensureSession();
+
       const res = await this.api.get('/app/version', {
-        validateStatus: () => true, // do not throw on non-2xx
+        validateStatus: () => true, // don't throw on non-2xx
       });
 
       if (res.status === 200) {
@@ -88,20 +99,22 @@ export class TorrentService {
       }
 
       this.logger.debug(
-        `Torrent ping non-200: status=${res.status} body=${JSON.stringify(res.data)}`,
+        `Torrent ping non-200 after login: status=${res.status} body=${JSON.stringify(
+          res.data,
+        )}`,
       );
 
-      // From the app’s POV, 403 still means “reachable”.
       return `HTTP ${res.status}`;
     } catch (err) {
-      this.logger.debug(`Torrent client ping failed (network error): ${err}`);
+      this.logger.error(
+        `Torrent client ping failed (network or login error): ${
+          (err as any)?.message || String(err)
+        }`,
+      );
       return null;
     }
   }
 
-  // ─────────────────────────────────────────────────────────
-  // TORRENT OPERATIONS (require login)
-  // ─────────────────────────────────────────────────────────
 
   async addTorrent(magnet: string, savePath?: string): Promise<string | null> {
     await this.ensureSession();
@@ -115,7 +128,10 @@ export class TorrentService {
     });
 
     await this.api.post('/torrents/add', payload.toString(), {
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        ...this.authHeaders,
+      },
     });
 
     const torrent = await this.findTorrentByMagnet(magnet);
@@ -147,14 +163,22 @@ export class TorrentService {
     await this.api.post(
       '/torrents/setSequentialDownload',
       new URLSearchParams({ hashes: hash, value: 'true' }).toString(),
-      { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } },
+      {
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          ...this.authHeaders,
+        },
+      },
     );
     return true;
   }
 
   private async findTorrentByMagnet(magnet: string): Promise<any | null> {
     await this.ensureSession();
-    const res = await this.api.get('/torrents/info', { params: { filter: 'all' } });
+    const res = await this.api.get('/torrents/info', {
+      params: { filter: 'all' },
+      headers: this.authHeaders,
+    });
     return (
       res.data?.find(
         (t: any) => t.magnetUri === magnet || t.magnet_uri === magnet,
@@ -164,7 +188,10 @@ export class TorrentService {
 
   private async getFiles(hash: string): Promise<any[]> {
     await this.ensureSession();
-    const res = await this.api.get('/torrents/files', { params: { hash } });
+    const res = await this.api.get('/torrents/files', {
+      params: { hash },
+      headers: this.authHeaders,
+    });
     return res.data || [];
   }
 
@@ -194,5 +221,5 @@ export class TorrentService {
     } catch {
       return false;
     }
-  } 
+  }
 }
