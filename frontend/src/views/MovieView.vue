@@ -35,15 +35,33 @@
                 ({{ movie.originalTitle }})
               </div>
               <div class="text-caption text-medium-emphasis">
-                {{ movie?.year || '—' }} •
-                Rating: {{ movie?.rating ?? '—' }} •
-                Length: {{ movie?.runtimeMinutes ? movie.runtimeMinutes + ' min' : '—' }}
+                <template v-if="movieMetaParts.length">
+                  {{ movieMetaParts.join(' • ') }}
+                </template>
+                <template v-else>
+                  Details unavailable
+                </template>
               </div>
               <div v-if="movie?.genres?.length" class="text-caption text-medium-emphasis mt-1">
                 {{ movie.genres.join(' • ') }}
               </div>
+              <div v-if="movieLanguages.length" class="text-caption text-medium-emphasis mt-1">
+                Languages: {{ movieLanguages.join(', ') }}
+              </div>
+              <div v-if="archiveMeta" class="text-caption text-medium-emphasis mt-1">
+                Source: Internet Archive
+                <div v-if="archiveMeta.collections?.length">
+                  Collections: {{ archiveMeta.collections.join(', ') }}
+                </div>
+                <div v-if="archiveMeta.downloads">
+                  Downloads: {{ archiveMeta.downloads.toLocaleString() }}
+                </div>
+              </div>
+              <div v-else-if="movie?.sourceHints?.length" class="text-caption text-medium-emphasis mt-1">
+                Sources: {{ movie.sourceHints.join(', ') }}
+              </div>
             </div>
-            <v-chip v-if="movie?.watched" color="success" variant="tonal">Watched</v-chip>
+            <v-chip v-if="movie?.userStatus?.watched" color="success" variant="tonal">Watched</v-chip>
           </div>
         </v-card-text>
       </v-card>
@@ -124,13 +142,13 @@
 import { onMounted, ref, computed } from 'vue';
 import { useRoute } from 'vue-router';
 import { useApi } from '../composables/useApi';
-import type { MovieDetail } from '@hypertube/shared/types';
+import type { CommentDTO, MovieDetail, UserMovieStatus, LanguageCode } from '@hypertube/shared/types';
 import { i18n } from '../i18n';
 
 const route = useRoute();
 const movie = ref<MovieDetail | null>(null);
 const newComment = ref('');
-const comments = ref<any[]>([]);
+const comments = ref<CommentDTO[]>([]);
 const commentError = ref<string | null>(null);
 const streamUrl = ref<string | null>(null);
 const videoEl = ref<HTMLVideoElement | null>(null);
@@ -151,12 +169,47 @@ const streamBase = computed(
 const subtitleBase = computed(
   () => `${api.defaults.baseURL}/movies/${movieId}/subtitles`
 );
+const movieMetaParts = computed(() => {
+  const parts: string[] = [];
+  if (movie.value?.year) {
+    parts.push(String(movie.value.year));
+  }
+  if (typeof movie.value?.rating === 'number') {
+    parts.push(`Rating: ${movie.value.rating.toFixed(1)}`);
+  } else if (movie.value?.rating) {
+    parts.push(`Rating: ${movie.value.rating}`);
+  }
+  const runtimeMinutes =
+    movie.value?.runtimeMinutes ??
+    (movie.value?.durationSeconds
+      ? Math.round(movie.value.durationSeconds / 60)
+      : undefined);
+  if (runtimeMinutes) {
+    parts.push(`Length: ${runtimeMinutes} min`);
+  }
+  return parts;
+});
+
+const movieLanguages = computed(() => {
+  const codes = movie.value?.languages || [];
+  const archiveLangs = movie.value?.archiveMetadata?.languages || [];
+  if (!archiveLangs.length) return codes;
+  const merged = [...codes];
+  archiveLangs.forEach((lang) => {
+    const label = String(lang) as LanguageCode;
+    if (!merged.includes(label) && label.trim()) {
+      merged.push(label);
+    }
+  });
+  return merged;
+});
+const archiveMeta = computed(() => movie.value?.archiveMetadata || null);
 
 
 
 const submitComment = async () => {
   commentError.value = null;
-  const created = await request<any>('post', `/movies/${movieId}/comments`, {
+  const created = await request<CommentDTO>('post', `/movies/${movieId}/comments`, {
     data: { content: newComment.value },
   });
   if (created) {
@@ -168,7 +221,7 @@ const submitComment = async () => {
 };
 
 const loadComments = async () => {
-  const res = await request<any[]>('get', `/movies/${movieId}/comments`);
+  const res = await request<CommentDTO[]>('get', `/movies/${movieId}/comments`);
   comments.value = res || [];
 };
 
@@ -205,13 +258,17 @@ const loadMovie = async () => {
   await loadComments();
 };
 
+const applyStatusUpdate = (status: UserMovieStatus | null) => {
+  if (status && movie.value) {
+    movie.value = { ...movie.value, userStatus: status };
+  }
+};
+
 const markWatched = async () => {
-  await request('patch', `/movies/${movieId}/status`, {
+  const status = await request<UserMovieStatus>('patch', `/movies/${movieId}/status`, {
     data: { watched: true },
   });
-  if (movie.value) {
-    (movie.value as any).watched = true;
-  }
+  applyStatusUpdate(status);
 };
 
 const onProgress = async (event: Event) => {
@@ -219,12 +276,13 @@ const onProgress = async (event: Event) => {
   if (!el?.currentTime) return;
   if (el.currentTime - lastProgressUpdate.value < 15 && !el.ended) return;
   lastProgressUpdate.value = el.currentTime;
-  await request('patch', `/movies/${movieId}/status`, {
+  const status = await request<UserMovieStatus>('patch', `/movies/${movieId}/status`, {
     data: {
       watched: el.currentTime / (el.duration || 1) > 0.9,
       progressSeconds: Math.round(el.currentTime),
     },
   });
+  applyStatusUpdate(status);
 };
 
 onMounted(() => {

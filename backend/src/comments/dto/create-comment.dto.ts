@@ -1,11 +1,8 @@
-import { IsOptional, IsString, Length } from 'class-validator';
+import { IsString } from 'class-validator';
+import type { CommentCreatePayload } from '@hypertube/shared/types';
+import { UpdateCommentDto } from './update-comment.dto';
 
-export class CreateCommentDto {
-  @IsOptional()
+export class CreateCommentDto extends UpdateCommentDto implements CommentCreatePayload {
   @IsString()
-  movieId?: string;
-
-  @IsString()
-  @Length(1, 2000)
-  content!: string;
+  movieId!: string;
 }

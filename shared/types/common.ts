@@ -10,14 +10,6 @@ export interface ExternalRef {
   url?: string;
 }
 
-export interface ImageAsset {
-  url: string;
-  width?: number;
-  height?: number;
-  type?: string;
-  dominantColor?: string;
-}
-
 export interface Paginated<T> {
   items: T[];
   page: number;

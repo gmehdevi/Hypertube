@@ -12,8 +12,8 @@
     </div>
   </div>
 
-  <v-alert v-if="error" type="error" variant="tonal" class="mb-4">
-    {{ error }}
+  <v-alert v-if="loadError" type="error" variant="tonal" class="mb-4">
+    {{ loadError }}
   </v-alert>
 
   <v-row>
@@ -35,7 +35,9 @@
                 <span class="ms-2">Rating: {{ movie.rating ?? '—' }}</span>
               </div>
             </div>
-            <v-chip v-if="movie.watched" size="small" color="success" variant="tonal" class="ms-2">Watched</v-chip>
+            <v-chip v-if="movie.userStatus?.watched" size="small" color="success" variant="tonal" class="ms-2">
+              Watched
+            </v-chip>
           </div>
         </v-card-text>
       </v-card>
@@ -51,22 +53,13 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useApi } from '../composables/useApi';
-import type { Paginated } from '@hypertube/shared/types';
+import type { MovieSummary, Paginated } from '@hypertube/shared/types';
 import { i18n } from '../i18n';
-
-type MovieSummary = {
-  id: string;
-  title: string;
-  year?: number;
-  rating?: number;
-  posterUrl?: string | null;
-  watched?: boolean;
-};
 
 const search = ref('');
 const movies = ref<MovieSummary[]>([]);
 const loading = ref(false);
-const error = ref<string | null>(null);
+const loadError = ref<string | null>(null);
 const page = ref(1);
 const hasMore = ref(true);
 const sentinel = ref<HTMLElement | null>(null);
@@ -76,26 +69,34 @@ const { request } = useApi();
 
 const fallbackPoster = (title: string) => `https://placehold.co/400x600?text=${encodeURIComponent(title)}`;
 
+const shuffleArray = (list: MovieSummary[]) => {
+  const arr = [...list];
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+};
+
 const loadMovies = async (append = false) => {
   if (loading.value || (append && !hasMore.value)) return;
   loading.value = true;
-  error.value = null;
+  loadError.value = null;
   const res = await request<Paginated<MovieSummary>>('get', '/movies', {
     params: {
       search: search.value || undefined,
       page: page.value,
       lang: i18n.global.locale.value,
     },
-  }).catch((err) => {
-    error.value = err?.message || 'Failed to load movies';
-    return null;
   });
   if (res?.items) {
-    movies.value = append ? [...movies.value, ...res.items] : res.items;
+    const chunk = shuffleArray(res.items);
+    movies.value = append ? [...movies.value, ...chunk] : chunk;
     hasMore.value = !!res.hasMore;
     const nextPage = res.page ?? page.value;
     page.value = append ? nextPage + 1 : nextPage + 1;
   } else {
+    loadError.value = loadError.value || 'Failed to load movies';
     hasMore.value = false;
   }
   loading.value = false;
@@ -122,7 +123,6 @@ const setupObserver = () => {
   }
 };
 
-// Background prefetch loop to stay ahead of scroll
 const startPrefetch = () => {
   const tick = async () => {
     if (!loading.value && hasMore.value) {

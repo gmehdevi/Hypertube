@@ -21,8 +21,6 @@ export class AuthController {
 
   @Post('auth/register')
   register(@Body() dto: RegisterDto) {
-    // Basic log to trace incoming registration payload (without password)
-    // eslint-disable-next-line no-console
     console.log('AuthController.register payload:', {
       username: dto.username,
       email: dto.email,
@@ -40,7 +38,6 @@ export class AuthController {
   @UseGuards(LocalAuthGuard)
   @Post('auth/local')
   async localLogin(@CurrentUser() user: User) {
-    // Passport local strategy attaches user to request
     return this.authService.loginUser(user);
   }
 
@@ -67,7 +64,6 @@ export class AuthController {
   @Get('auth/42')
   @UseGuards(AuthGuard('42'))
   fortyTwoLogin() {
-    // Redirect handled by passport-42
     return;
   }
 

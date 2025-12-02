@@ -35,7 +35,7 @@ case "$cmd" in
     ${COMPOSE_BIN} -f docker-compose.yml up -d --build
     ;;
   dev)
-    ${COMPOSE_BIN} -f docker-compose.yml -f docker-compose.dev.yml up --build backend-dev frontend-dev db qbittorrent mail
+    ${COMPOSE_BIN} -f docker-compose.yml -f docker-compose.dev.yml up --build backend-dev frontend-dev db qbittorrent
     ;;
   build)
     ${COMPOSE_BIN} -f docker-compose.yml -f docker-compose.dev.yml build

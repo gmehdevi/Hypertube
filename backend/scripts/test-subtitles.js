@@ -1,7 +1,4 @@
-/* Quick tester for OpenSubtitles fetch flow.
-   Prereq: set OPEN_SUBTITLES_API_KEY in environment.
-   Run: node scripts/test-subtitles.js
-*/
+/* Quick tester for OpenSubtitles fetch flow.*/
 const axios = require('axios');
 const fs = require('fs');
 const path = require('path');

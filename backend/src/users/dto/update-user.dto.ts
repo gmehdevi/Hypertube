@@ -1,5 +1,6 @@
 import { Transform } from 'class-transformer';
 import { IsEmail, IsOptional, IsString, Length, Matches } from 'class-validator';
+import type { UserUpdatePayload } from '@hypertube/shared/types';
 
 const toUndefinedIfEmpty = ({ value }: { value: any }) => {
   if (value === undefined || value === null) return undefined;
@@ -7,7 +8,7 @@ const toUndefinedIfEmpty = ({ value }: { value: any }) => {
   return value;
 };
 
-export class UpdateUserDto {
+export class UpdateUserDto implements UserUpdatePayload {
   @IsOptional()
   @Transform(toUndefinedIfEmpty)
   @IsString()

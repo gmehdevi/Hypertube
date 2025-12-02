@@ -19,9 +19,12 @@ services:
       WEBUI_PORT: 8080
       TORRENTING_PORT: 6881
       QBT_EULA: accept
+      QBITTORRENT_USERNAME: ${QBITTORRENT_USERNAME:-admin}
+      QBITTORRENT_PASSWORD: ${QBITTORRENT_PASSWORD:-adminadmin}
     volumes:
       - qbittorrent-config:/config
       - movies-data:/downloads
+      - ./scripts/qbittorrent-webui-init.sh:/custom-cont-init.d/10-configure-webui.sh:ro
     ports:
       - "8080:8080"
       - "6881:6881"
@@ -45,8 +48,8 @@ services:
       POSTGRES_DB: hypertube
       QBITTORRENT_HOST: qbittorrent
       QBITTORRENT_PORT: 8080
-      QBITTORRENT_USERNAME: admin
-      QBITTORRENT_PASSWORD: adminadmin
+      QBITTORRENT_USERNAME: ${QBITTORRENT_USERNAME:-admin}
+      QBITTORRENT_PASSWORD: ${QBITTORRENT_PASSWORD:-adminadmin}
       MOVIES_PATH: /var/movies
     depends_on:
       - db
@@ -68,11 +71,6 @@ services:
       - backend
     ports:
       - "8080:80"
-
-  mail:
-    image: mailhog/mailhog:latest
-    ports:
-      - "8025:8025"
 
 volumes:
   db-data:

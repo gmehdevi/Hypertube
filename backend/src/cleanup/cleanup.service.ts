@@ -14,7 +14,6 @@ export class CleanupService implements OnModuleInit {
   }
 
   onModuleInit() {
-    // Run daily at 3am; in production we'd scan for files older than 30 days and remove stale ones.
     cron.schedule('0 3 * * *', () => this.handleCleanup());
   }
 

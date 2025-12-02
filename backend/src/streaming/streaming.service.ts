@@ -24,6 +24,15 @@ export class StreamingService {
         movie.subtitleLanguages?.join(', ') || 'none'
       } preferredLang=${preferredLang || 'n/a'} range=${range || 'full'} client=${torrentVersion}`,
     );
+    const selectedTorrent = this.selectTorrent(movie);
+    if (selectedTorrent) {
+      this.logger.log(
+        `Selected torrent movie=${movie.id} source=${selectedTorrent.source} type=${selectedTorrent.type} ` +
+          `url=${selectedTorrent.url || selectedTorrent.magnet?.slice(0, 80) || 'n/a'} seeds=${selectedTorrent.seeds ?? 'n/a'}`,
+      );
+    } else {
+      this.logger.warn(`No torrent available for movie=${movie.id}`);
+    }
 
     return res.status(501).json({
       message: 'Streaming is not implemented yet.',
@@ -31,6 +40,7 @@ export class StreamingService {
       title: movie.title,
       storagePath: movie.storagePath || null,
       torrents: movie.torrents || [],
+      selectedTorrent: selectedTorrent || null,
       subtitles: movie.subtitleLanguages || [],
       preferredLang: preferredLang || null,
       range: range || null,
@@ -50,5 +60,28 @@ export class StreamingService {
       )}`,
     );
     return files;
+  }
+
+  private selectTorrent(movie: Movie) {
+    if (!movie.torrents?.length) return null;
+    const ranked = movie.torrents
+      .map((torrent) => ({ torrent, score: this.scoreTorrent(torrent) }))
+      .sort((a, b) => b.score - a.score);
+    return ranked[0]?.torrent ?? null;
+  }
+
+  private scoreTorrent(torrent: Movie['torrents'][number]) {
+    let score = 0;
+    if (torrent.source?.toLowerCase().includes('archive')) score += 5;
+    if (torrent.type === 'http') score += 4;
+    if (torrent.quality?.includes('1080')) score += 2;
+    if (torrent.quality?.includes('720')) score += 1;
+    if (typeof torrent.seeds === 'number') {
+      score += Math.min(3, Math.log10(torrent.seeds + 1));
+    }
+    if (torrent.sizeBytes) {
+      score += Math.min(2, Math.log10(torrent.sizeBytes / (1024 * 1024) + 1));
+    }
+    return score;
   }
 }

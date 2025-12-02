@@ -1,6 +1,7 @@
-import { IsBoolean, IsEmail, IsOptional, IsString, Length } from 'class-validator';
+import { IsBoolean, IsOptional, IsString, Length } from 'class-validator';
+import type { LoginPayload } from '@hypertube/shared/types';
 
-export class LoginDto {
+export class LoginDto implements LoginPayload {
   @IsString()
   @Length(3, 128)
   usernameOrEmail!: string;

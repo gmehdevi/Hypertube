@@ -46,7 +46,7 @@ const changeLanguage = async (lang: 'en' | 'fr') => {
       data: { preferredLanguage: lang },
     });
     if (updated) {
-      setUserProfile(updated as any);
+      setUserProfile(updated);
     }
   }
 };

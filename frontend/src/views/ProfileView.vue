@@ -102,7 +102,7 @@ const hydrate = (profile: UserProfile | null) => {
   firstName.value = profile.firstName || '';
   lastName.value = profile.lastName || '';
   preferredLanguage.value = profile.preferredLanguage || 'en';
-  bio.value = (profile as any).bio || '';
+  bio.value = profile.bio ?? '';
 };
 
 const save = async () => {

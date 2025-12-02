@@ -23,35 +23,34 @@ export class UsersService {
       throw new ConflictException('User with same email or username already exists');
     }
 
-    // eslint-disable-next-line no-console
+    
     console.log('UsersService.create hashing password for', payload.username);
     let passwordHash: string;
     try {
       passwordHash = await hashPassword(payload.password);
     } catch (hashErr) {
-      // eslint-disable-next-line no-console
+      
       console.error('UsersService.create hash failed', hashErr);
       throw hashErr;
     }
-    // eslint-disable-next-line no-console
+    
     console.log('UsersService.create hash complete for', payload.username);
     const user = this.usersRepository.create({
       ...payload,
       passwordHash,
     });
     try {
-      // eslint-disable-next-line no-console
+      
       console.log('UsersService.create saving user', { username: user.username, email: user.email });
       const saved = await this.usersRepository.save(user);
-      // eslint-disable-next-line no-console
+      
       console.log('UsersService.create saved user', { id: saved.id, email: saved.email, username: saved.username });
       return saved;
     } catch (err: any) {
-      // Fallback in case a unique constraint slips past the manual check
       if (err?.code === '23505') {
         throw new ConflictException('User with same email or username already exists');
       }
-      // eslint-disable-next-line no-console
+      
       console.error('UsersService.create unexpected error:', err);
       throw err;
     }
@@ -110,7 +109,6 @@ export class UsersService {
       .replace(/^[-_]+|[-_]+$/g, '');
     let candidate = clean || `user${Date.now()}`;
     let counter = 1;
-    // Loop until a free username is found
     while (await this.usersRepository.findOne({ where: { username: candidate } })) {
       candidate = `${clean || 'user'}${counter}`;
       counter += 1;

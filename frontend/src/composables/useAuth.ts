@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import type { UserProfile } from '@hypertube/shared/types';
+import type { AuthTokens, LoginPayload, UserProfile, UserRegistrationPayload } from '@hypertube/shared/types';
 import { useApi, setAuthToken, authToken, api } from './useApi';
 import { i18n, localeStorageKey } from '../i18n';
 
@@ -13,7 +13,6 @@ const user = ref<UserProfile | null>(storedUser ? JSON.parse(storedUser) : null)
 const sessionChecked = ref(!!user.value);
 
 if (authToken.value) {
-  // keep auth header in sync when reloading
   setAuthToken(authToken.value);
 }
 
@@ -25,7 +24,6 @@ const applyLocale = (preferred?: string | null) => {
   }
 };
 
-// Apply locale on initial load if user persisted
 if (user.value?.preferredLanguage) {
   applyLocale(user.value.preferredLanguage);
 }
@@ -105,8 +103,10 @@ export function useAuth() {
 
   const isAuthenticated = computed(() => !!user.value && !!authToken.value);
 
-  const login = async (payload: { usernameOrEmail: string; password: string; rememberMe?: boolean }) => {
-    const res = await request<{ accessToken: string; user: UserProfile }>('post', '/auth/login', {
+  type AuthResponse = AuthTokens & { user: UserProfile };
+
+  const login = async (payload: LoginPayload) => {
+    const res = await request<AuthResponse>('post', '/auth/login', {
       data: payload,
     });
     if (res?.accessToken && res.user) {
@@ -117,8 +117,8 @@ export function useAuth() {
     return false;
   };
 
-  const register = async (payload: any) => {
-    const res = await request<{ accessToken: string; user: UserProfile }>('post', '/auth/register', {
+  const register = async (payload: UserRegistrationPayload) => {
+    const res = await request<AuthResponse>('post', '/auth/register', {
       data: payload,
     });
     if (res?.accessToken && res.user) {

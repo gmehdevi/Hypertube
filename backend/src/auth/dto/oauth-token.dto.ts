@@ -1,7 +1,8 @@
 import { IsOptional, IsString } from 'class-validator';
 import { Expose } from 'class-transformer';
+import type { OAuthTokenRequest } from '@hypertube/shared/types';
 
-export class OAuthTokenDto {
+export class OAuthTokenDto implements OAuthTokenRequest {
   @IsString()
   @Expose({ name: 'grant_type' })
   grantType!: string;

@@ -86,11 +86,10 @@ export class TorrentService {
 
   async ping(): Promise<string | null> {
     try {
-      // Make sure we are logged in and have a SID cookie
       await this.ensureSession();
 
       const res = await this.api.get('/app/version', {
-        validateStatus: () => true, // don't throw on non-2xx
+        validateStatus: () => true,
       });
 
       if (res.status === 200) {

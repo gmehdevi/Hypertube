@@ -1,6 +1,7 @@
 import { IsEmail, IsOptional, IsString, Length, Matches } from 'class-validator';
+import type { UserRegistrationPayload } from '@hypertube/shared/types';
 
-export class CreateUserDto {
+export class CreateUserDto implements UserRegistrationPayload {
   @IsString()
   @Length(3, 32)
   username!: string;

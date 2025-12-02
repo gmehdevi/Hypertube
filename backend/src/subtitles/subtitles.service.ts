@@ -1,4 +1,3 @@
-// src/subtitles/subtitles.service.ts
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios from 'axios';
@@ -69,10 +68,6 @@ export class SubtitlesService {
     return this.ensureSubtitleForFile(movie, lang);
   }
 
-  // ─────────────────────────────────────────
-  // INTERNAL HELPERS
-  // ─────────────────────────────────────────
-
   private buildPreferredLangs(preferred?: string): string[] {
     const codes = new Set<string>();
     if (preferred) {
@@ -116,7 +111,6 @@ export class SubtitlesService {
   ): Promise<string | null> {
     if (!this.apiKey || !movie.imdbId) return null;
 
-    // normalise imdb id
     const imdbNumeric = movie.imdbId.replace(/^tt/i, '').replace(/^0+/, '');
     if (!imdbNumeric) return null;
 

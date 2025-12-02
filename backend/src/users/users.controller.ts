@@ -43,7 +43,6 @@ export class UsersController {
   @Patch(':id')
   async update(@Param('id') id: string, @Body() updateUserDto: UpdateUserDto, @CurrentUser() user: User) {
     if (!user || user.id !== id) {
-      // For now we simply forbid editing other users; role-based checks can be added later.
       throw new ForbiddenException();
     }
     const updated = await this.usersService.update(id, updateUserDto);

@@ -24,12 +24,10 @@ async function bootstrap() {
 
   app.use(
     helmet({
-      // Allow frontend (different origin) to fetch assets like favicon during OAuth callbacks
       crossOriginResourcePolicy: { policy: 'cross-origin' },
       crossOriginEmbedderPolicy: false,
     }),
   );
-  // Explicit CORP header for all responses (covers 404s like /favicon.ico)
   app.use((_req, res, next) => {
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     next();

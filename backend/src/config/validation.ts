@@ -20,8 +20,9 @@ export const validationSchema = Joi.object({
   OAUTH_CLIENT_ID: Joi.string().allow(''),
   OAUTH_CLIENT_SECRET: Joi.string().allow(''),
 
-  MAIL_HOST: Joi.string().allow('').default('mail'),
-  MAIL_PORT: Joi.number().allow(null).default(1025),
+  MAIL_HOST: Joi.string().allow('').default('localhost'),
+  MAIL_PORT: Joi.number().allow(null).default(587),
+  MAIL_SECURE: Joi.boolean().optional(),
   MAIL_USER: Joi.string().allow(''),
   MAIL_PASSWORD: Joi.string().allow(''),
   MAIL_FROM: Joi.string().allow(''),
@@ -37,5 +38,7 @@ export const validationSchema = Joi.object({
   QBITTORRENT_PORT: Joi.number().allow(null),
   QBITTORRENT_USERNAME: Joi.string().allow(''),
   QBITTORRENT_PASSWORD: Joi.string().allow(''),
+  MOVIE_SOURCES: Joi.string().default('tmdb,archive'),
+  INTERNET_ARCHIVE_COLLECTIONS: Joi.string().allow(''),
   MOVIES_PATH: Joi.string().allow(''),
 });

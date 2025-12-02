@@ -1,0 +1,72 @@
+#!/usr/bin/with-contenv bash
+set -euo pipefail
+
+CONFIG_DIR="/config/qBittorrent"
+CONF_FILE="${CONFIG_DIR}/qBittorrent.conf"
+USERNAME="${QBITTORRENT_USERNAME:-admin}"
+PASSWORD="${QBITTORRENT_PASSWORD:-adminadmin}"
+PUID="${PUID:-1000}"
+PGID="${PGID:-1000}"
+
+mkdir -p "${CONFIG_DIR}"
+chmod 755 "${CONFIG_DIR}"
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "[custom-init] installing python3 for config provisioning..."
+  if command -v apk >/dev/null 2>&1; then
+    apk add --no-cache python3
+  elif command -v apt-get >/dev/null 2>&1; then
+    apt-get update
+    apt-get install -y --no-install-recommends python3
+    rm -rf /var/lib/apt/lists/*
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y python3
+    dnf clean all
+  else
+    echo "[custom-init] unable to install python3 automatically" >&2
+    exit 1
+  fi
+fi
+
+echo "[custom-init] ensuring WebUI credentials are provisioned"
+CONFIG_PATH="${CONF_FILE}" PYTHONUNBUFFERED=1 \
+USERNAME="${USERNAME}" PASSWORD="${PASSWORD}" \
+python3 <<'PY'
+import base64
+import configparser
+import hashlib
+import os
+import pathlib
+import secrets
+
+conf_path = pathlib.Path(os.environ["CONFIG_PATH"])
+username = os.environ.get("USERNAME", "admin")
+password = os.environ.get("PASSWORD", "adminadmin")
+
+config = configparser.RawConfigParser()
+config.optionxform = str
+if conf_path.exists():
+    config.read(conf_path)
+
+for section in ("Preferences", "LegalNotice"):
+    if not config.has_section(section):
+        config.add_section(section)
+
+salt = secrets.token_bytes(16)
+derived = hashlib.pbkdf2_hmac(
+    "sha512", password.encode("utf-8"), salt, 100000
+)
+value = "@ByteArray({}:{})".format(
+    base64.b64encode(salt).decode("ascii"),
+    base64.b64encode(derived).decode("ascii"),
+)
+config.set("Preferences", "WebUI\\Username", username)
+config.set("Preferences", "WebUI\\Password_PBKDF2", value)
+config.set("LegalNotice", "Accepted", "true")
+
+with conf_path.open("w") as fp:
+    config.write(fp, space_around_delimiters=False)
+PY
+
+chown "${PUID}:${PGID}" "${CONF_FILE}"
+chmod 600 "${CONF_FILE}"

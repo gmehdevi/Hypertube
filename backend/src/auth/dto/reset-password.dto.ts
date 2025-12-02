@@ -1,6 +1,7 @@
 import { IsString, Length } from 'class-validator';
+import type { PasswordResetPayload } from '@hypertube/shared/types';
 
-export class ResetPasswordDto {
+export class ResetPasswordDto implements PasswordResetPayload {
   @IsString()
   token!: string;
 

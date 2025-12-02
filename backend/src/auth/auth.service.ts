@@ -21,15 +21,12 @@ export class AuthService {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
   ) {
-    const host = this.configService.get<string>('MAIL_HOST', 'mail');
-    const port = Number(this.configService.get<string>('MAIL_PORT', '1025'));
+    const host = this.configService.get<string>('MAIL_HOST', 'localhost');
+    const port = this.configService.get<number>('MAIL_PORT', 587);
     const user = this.configService.get<string>('MAIL_USER');
     const pass = this.configService.get<string>('MAIL_PASSWORD');
-    const secureEnv = this.configService.get<string>('MAIL_SECURE');
-
-    const secure = typeof secureEnv === 'string'
-      ? secureEnv === 'true'
-      : (port === 465);
+    const secureFlag = this.configService.get<boolean>('MAIL_SECURE');
+    const secure = typeof secureFlag === 'boolean' ? secureFlag : port === 465;
 
     this.mailTransporter = nodemailer.createTransport({
       host,
@@ -48,7 +45,6 @@ export class AuthService {
         lastName: dto.lastName,
       });
       const user = await this.usersService.create(dto);
-      // eslint-disable-next-line no-console
       console.log('AuthService.register created user', { id: user.id, email: user.email, username: user.username });
       return this.generateToken(user);
     } catch (err: any) {

@@ -1,6 +1,4 @@
-/* Quick ad-hoc tester for torrent-search-api across multiple titles.
-   Run with: node scripts/test-torrents.js
-*/
+/* Quick ad-hoc tester for torrent-search-api across multiple titles.*/
 const TorrentSearchApi = require('torrent-search-api');
 
 const titles = [

@@ -1,15 +1,4 @@
-import {
-  BadRequestException,
-  Body,
-  Controller,
-  Delete,
-  Get,
-  Param,
-  Patch,
-  Post,
-  Query,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { CommentsService } from './comments.service';
 import { CreateCommentDto } from './dto/create-comment.dto';
 import { UpdateCommentDto } from './dto/update-comment.dto';
@@ -44,9 +33,6 @@ export class CommentsController {
   @UseGuards(JwtAuthGuard)
   @Post('comments')
   create(@Body() dto: CreateCommentDto, @CurrentUser() user: User) {
-    if (!dto.movieId) {
-      throw new BadRequestException('movieId is required');
-    }
     return this.commentsService.create(dto, user);
   }
 
