@@ -21,12 +21,6 @@ export class AuthController {
 
   @Post('auth/register')
   register(@Body() dto: RegisterDto) {
-    console.log('AuthController.register payload:', {
-      username: dto.username,
-      email: dto.email,
-      firstName: dto.firstName,
-      lastName: dto.lastName,
-    });
     return this.authService.register(dto);
   }
 
@@ -82,6 +76,18 @@ export class AuthController {
   @Get('auth/google/callback')
   @UseGuards(AuthGuard('google'))
   async googleCallback(@CurrentUser() user: User, @Res() res: Response) {
+    return this.oauthRedirect(user, res);
+  }
+
+  @Get('auth/github')
+  @UseGuards(AuthGuard('github'))
+  githubLogin() {
+    return;
+  }
+
+  @Get('auth/github/callback')
+  @UseGuards(AuthGuard('github'))
+  async githubCallback(@CurrentUser() user: User, @Res() res: Response) {
     return this.oauthRedirect(user, res);
   }
 

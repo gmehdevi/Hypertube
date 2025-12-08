@@ -17,6 +17,9 @@ export const validationSchema = Joi.object({
   GOOGLE_CLIENT_ID: Joi.string().allow(''),
   GOOGLE_CLIENT_SECRET: Joi.string().allow(''),
   GOOGLE_CALLBACK_URL: Joi.string().uri().allow(''),
+  GITHUB_CLIENT_ID: Joi.string().allow(''),
+  GITHUB_CLIENT_SECRET: Joi.string().allow(''),
+  GITHUB_CALLBACK_URL: Joi.string().uri().allow(''),
   OAUTH_CLIENT_ID: Joi.string().allow(''),
   OAUTH_CLIENT_SECRET: Joi.string().allow(''),
 
@@ -38,7 +41,6 @@ export const validationSchema = Joi.object({
   QBITTORRENT_PORT: Joi.number().allow(null),
   QBITTORRENT_USERNAME: Joi.string().allow(''),
   QBITTORRENT_PASSWORD: Joi.string().allow(''),
-  MOVIE_SOURCES: Joi.string().default('tmdb,archive'),
   INTERNET_ARCHIVE_COLLECTIONS: Joi.string().allow(''),
   MOVIES_PATH: Joi.string().allow(''),
 });

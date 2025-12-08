@@ -3,7 +3,21 @@ import type { Movie } from './entities/movie.entity';
 
 const ADVANCED_SEARCH_URL = 'https://archive.org/advancedsearch.php';
 const METADATA_URL = 'https://archive.org/metadata';
-const DOC_FIELDS = ['identifier', 'title', 'year', 'description', 'language', 'downloads', 'collection', 'mediatype'];
+const DOC_FIELDS = [
+  'identifier',
+  'title',
+  'year',
+  'description',
+  'language',
+  'downloads',
+  'collection',
+  'mediatype',
+  'subject',
+  'genre',
+  'avg_rating',
+  'num_reviews',
+  'num_favorites',
+];
 const ID_PREFIX = 'ia:';
 
 export interface ArchiveDoc {
@@ -15,12 +29,23 @@ export interface ArchiveDoc {
   downloads?: number;
   collection?: string | string[];
   mediatype?: string;
+   // rating / popularity fields
+  subject?: string | string[];
+  genre?: string | string[];
+  avg_rating?: number;
+  num_reviews?: number;
+  num_favorites?: number;
 }
 
 export interface ArchiveQueryOptions {
   page: number;
   rows: number;
   collections?: string[];
+  minYear?: number;
+  maxYear?: number;
+  genre?: string;
+  sortBy?: 'title' | 'year' | 'rating';
+  order?: 'ASC' | 'DESC';
 }
 
 export interface ArchiveSearchOptions extends ArchiveQueryOptions {
@@ -46,20 +71,25 @@ export function archiveMovieId(identifier: string): string {
 }
 
 export async function popularArchiveDocs(opts: ArchiveQueryOptions): Promise<ArchiveDoc[]> {
-  const q = buildQuery(undefined, opts.collections);
+  const q = buildQuery(undefined, opts);
   return runArchiveQuery(q, opts);
 }
 
 export async function searchArchiveDocs(opts: ArchiveSearchOptions): Promise<ArchiveDoc[]> {
-  const q = buildQuery(opts.query, opts.collections);
+  const q = buildQuery(opts.query, opts);
   return runArchiveQuery(q, opts);
 }
 
 export function archiveDocToMovie(doc: ArchiveDoc): Movie {
   const identifier = doc.identifier;
   const title = normalizeText(doc.title) || identifier;
-  const synopsis = normalizeText(doc.description);
+  const synopsis = stripHtml(normalizeText(doc.description));
   const languages = toArray(doc.language);
+  const subjects = [...new Set([...toArray(doc.subject), ...toArray(doc.genre)])];
+  const ratingFromArchive =
+    typeof doc.avg_rating === 'number' && Number.isFinite(doc.avg_rating)
+      ? Math.max(0, Math.min(5, doc.avg_rating))
+      : undefined;
   const movie = {
     id: archiveMovieId(identifier),
     slug: archiveMovieId(identifier),
@@ -67,6 +97,7 @@ export function archiveDocToMovie(doc: ArchiveDoc): Movie {
     synopsis,
     year: doc.year ? Number(doc.year) : undefined,
     languages,
+    genres: subjects.length ? subjects : undefined,
     sources: [
       {
         source: 'internet-archive',
@@ -76,6 +107,7 @@ export function archiveDocToMovie(doc: ArchiveDoc): Movie {
     ],
     posterUrl: archivePoster(identifier),
     subtitleLanguages: [],
+    rating: typeof ratingFromArchive === 'number' ? ratingFromArchive * 2 : undefined,
     commentCount: 0,
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -85,6 +117,9 @@ export function archiveDocToMovie(doc: ArchiveDoc): Movie {
     collections: doc.collection,
     mediatype: doc.mediatype,
     languages,
+    avgRating: ratingFromArchive,
+    numReviews: doc.num_reviews,
+    numFavorites: doc.num_favorites,
   });
   return movie;
 }
@@ -110,9 +145,15 @@ export async function fetchArchiveFiles(identifier: string): Promise<ArchiveFile
 
 function metadataToMovie(identifier: string, payload: any): Movie {
   const meta = payload?.metadata || {};
-  const description = normalizeText(meta.description);
+  const description = stripHtml(normalizeText(meta.description));
   const languages = toArray(meta.language);
-  const subjects = toArray(meta.subject);
+  const subjects = [...new Set([...toArray(meta.subject), ...toArray(meta.genre)])];
+  const rawAvgRating =
+    typeof meta.avg_rating === 'number' && Number.isFinite(meta.avg_rating)
+      ? meta.avg_rating
+      : undefined;
+  const ratingFromArchive =
+    typeof rawAvgRating === 'number' ? Math.max(0, Math.min(5, rawAvgRating)) : undefined;
   const movie = {
     id: archiveMovieId(identifier),
     slug: archiveMovieId(identifier),
@@ -131,6 +172,7 @@ function metadataToMovie(identifier: string, payload: any): Movie {
     ],
     posterUrl: archivePoster(identifier),
     subtitleLanguages: [],
+    rating: typeof ratingFromArchive === 'number' ? ratingFromArchive * 2 : undefined,
     commentCount: 0,
     createdAt: payload?.created ? new Date(payload.created * 1000) : new Date(),
     updatedAt: payload?.item_last_updated ? new Date(payload.item_last_updated * 1000) : new Date(),
@@ -140,24 +182,52 @@ function metadataToMovie(identifier: string, payload: any): Movie {
     collections: meta.collection,
     mediatype: meta.mediatype,
     languages,
+    avgRating: ratingFromArchive,
+    numReviews: typeof meta.num_reviews === 'number' ? meta.num_reviews : undefined,
+    numFavorites: typeof meta.num_favorites === 'number' ? meta.num_favorites : undefined,
   });
   return movie;
 }
 
-function buildQuery(term?: string, collections?: string[]) {
+function buildQuery(term: string | undefined, opts: ArchiveQueryOptions) {
   const parts = ['mediatype:(movies)'];
+
   if (term) {
     parts.push(`title:("${escapeTerm(term)}")`);
   }
-  if (collections && collections.length) {
-    const col = collections.map((c) => `"${escapeTerm(c)}"`).join(' OR ');
+
+  if (opts.collections && opts.collections.length) {
+    const col = opts.collections.map((c) => `"${escapeTerm(c)}"`).join(' OR ');
     parts.push(`collection:(${col})`);
   }
+
+  if (typeof opts.minYear === 'number' || typeof opts.maxYear === 'number') {
+    const from = typeof opts.minYear === 'number' ? opts.minYear : 0;
+    const to = typeof opts.maxYear === 'number' ? opts.maxYear : 3000;
+    parts.push(`year:[${from} TO ${to}]`);
+  }
+
+  if (opts.genre) {
+    const term = escapeTerm(opts.genre);
+    // Match either subject or genre fields for better coverage.
+    parts.push(`(subject:("${term}") OR genre:("${term}"))`);
+  }
+
   return parts.join(' AND ');
 }
 
 async function runArchiveQuery(q: string, opts: ArchiveQueryOptions): Promise<ArchiveDoc[]> {
   try {
+    let sortField = 'downloads';
+    if (opts.sortBy === 'title') {
+      sortField = 'titleSorter';
+    } else if (opts.sortBy === 'year') {
+      sortField = 'year';
+    } else if (opts.sortBy === 'rating') {
+      sortField = 'avg_rating';
+    }
+    const direction = opts.order?.toUpperCase() === 'DESC' ? 'desc' : 'asc';
+
     const { data } = await axios.get(ADVANCED_SEARCH_URL, {
       params: {
         q,
@@ -165,7 +235,7 @@ async function runArchiveQuery(q: string, opts: ArchiveQueryOptions): Promise<Ar
         page: opts.page,
         output: 'json',
         'fl[]': DOC_FIELDS,
-        'sort[]': 'downloads desc',
+        'sort[]': `${sortField} ${direction}`,
       },
     });
     return (data?.response?.docs || []) as ArchiveDoc[];
@@ -187,6 +257,11 @@ function normalizeText(value: unknown): string | undefined {
   return String(value);
 }
 
+function stripHtml(value?: string): string | undefined {
+  if (!value) return value;
+  return value.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() || undefined;
+}
+
 function toArray(value: unknown): string[] {
   if (!value) return [];
   if (Array.isArray(value)) return value.map((item) => String(item));
@@ -200,7 +275,15 @@ function archivePoster(identifier: string) {
 function applyArchiveMetadata(
   movie: Movie,
   identifier: string,
-  extras: { downloads?: number; collections?: unknown; mediatype?: string; languages?: string[] },
+  extras: {
+    downloads?: number;
+    collections?: unknown;
+    mediatype?: string;
+    languages?: string[];
+    avgRating?: number;
+    numReviews?: number;
+    numFavorites?: number;
+  },
 ) {
   const collections = toArray(extras.collections);
   (movie as any).archiveMetadata = {
@@ -209,6 +292,9 @@ function applyArchiveMetadata(
     collections: collections.length ? collections : undefined,
     mediatype: extras.mediatype,
     languages: extras.languages && extras.languages.length ? extras.languages : undefined,
+    avgRating: typeof extras.avgRating === 'number' ? extras.avgRating : undefined,
+    numReviews: typeof extras.numReviews === 'number' ? extras.numReviews : undefined,
+    numFavorites: typeof extras.numFavorites === 'number' ? extras.numFavorites : undefined,
   };
   (movie as any).sourceHints = Array.from(
     new Set([...(Array.isArray((movie as any).sourceHints) ? (movie as any).sourceHints : []), 'internet-archive']),

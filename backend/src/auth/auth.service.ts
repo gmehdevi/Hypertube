@@ -38,14 +38,7 @@ export class AuthService {
 
   async register(dto: RegisterDto) {
     try {
-      console.log('AuthService.register start', {
-        username: dto.username,
-        email: dto.email,
-        firstName: dto.firstName,
-        lastName: dto.lastName,
-      });
       const user = await this.usersService.create(dto);
-      console.log('AuthService.register created user', { id: user.id, email: user.email, username: user.username });
       return this.generateToken(user);
     } catch (err: any) {
       if (err?.code === '23505' || err?.message?.includes('already exists')) {
@@ -129,7 +122,7 @@ export class AuthService {
   }
 
   async handleOAuthLogin(
-    provider: '42' | 'google',
+    provider: '42' | 'google' | 'github',
     profile: {
       id: string;
       email?: string;

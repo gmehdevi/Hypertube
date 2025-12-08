@@ -1,7 +1,7 @@
 <template>
   <v-row>
     <v-col cols="12" md="8">
-      <v-card>
+      <v-card v-if="!movieLoading && movie">
         <v-responsive aspect-ratio="16/9">
           <video
             v-if="streamUrl"
@@ -23,7 +23,7 @@
             Your browser does not support the video tag.
           </video>
           <v-sheet v-else class="d-flex align-center justify-center bg-grey-lighten-3">
-            <span class="text-medium-emphasis">Loading stream…</span>
+            <span class="text-medium-emphasis">{{ t('movie.loadingStream') }}</span>
           </v-sheet>
         </v-responsive>
         <v-card-text>
@@ -39,47 +39,56 @@
                   {{ movieMetaParts.join(' • ') }}
                 </template>
                 <template v-else>
-                  Details unavailable
+                  {{ t('movie.detailsUnavailable') }}
                 </template>
               </div>
               <div v-if="movie?.genres?.length" class="text-caption text-medium-emphasis mt-1">
                 {{ movie.genres.join(' • ') }}
               </div>
               <div v-if="movieLanguages.length" class="text-caption text-medium-emphasis mt-1">
-                Languages: {{ movieLanguages.join(', ') }}
+                {{ t('movie.languagesLabel') }}: {{ movieLanguages.join(', ') }}
               </div>
               <div v-if="archiveMeta" class="text-caption text-medium-emphasis mt-1">
-                Source: Internet Archive
+                {{ t('movie.sourceArchive') }}
                 <div v-if="archiveMeta.collections?.length">
-                  Collections: {{ archiveMeta.collections.join(', ') }}
+                  {{ t('movie.collectionsLabel') }}: {{ archiveMeta.collections.join(', ') }}
                 </div>
                 <div v-if="archiveMeta.downloads">
-                  Downloads: {{ archiveMeta.downloads.toLocaleString() }}
+                  {{ t('movie.downloadsLabel') }}: {{ archiveMeta.downloads.toLocaleString() }}
                 </div>
               </div>
               <div v-else-if="movie?.sourceHints?.length" class="text-caption text-medium-emphasis mt-1">
                 Sources: {{ movie.sourceHints.join(', ') }}
               </div>
             </div>
-            <v-chip v-if="movie?.userStatus?.watched" color="success" variant="tonal">Watched</v-chip>
+            <v-chip v-if="movie?.userStatus?.watched" color="success" variant="tonal">
+              {{ t('movie.watched') }}
+            </v-chip>
           </div>
         </v-card-text>
       </v-card>
+      <v-skeleton-loader
+        v-else
+        type="image, article"
+        class="mb-4"
+      />
     </v-col>
 
     <v-col cols="12" md="4">
-      <v-card>
+      <v-card v-if="!movieLoading && movie">
         <v-img :src="movie?.posterUrl || fallbackPoster" height="400" cover />
         <v-card-text>
           <div class="text-subtitle-1 font-weight-medium mb-2">
             {{ movie?.title }}
           </div>
           <div class="text-body-2 text-medium-emphasis mb-4">
-            {{ movie?.synopsis || 'No synopsis available.' }}
+            {{ movie?.synopsis || t('movie.noSynopsis') }}
           </div>
 
           <div>
-            <div class="text-caption text-medium-emphasis mb-2">Subtitles</div>
+            <div class="text-caption text-medium-emphasis mb-2">
+              {{ t('movie.subtitlesLabel') }}
+            </div>
             <div class="d-flex flex-wrap ga-2">
               <v-chip
                 v-for="lang in movie?.subtitleLanguages || []"
@@ -91,36 +100,100 @@
                 {{ lang.toUpperCase() }}
               </v-chip>
               <span v-if="!movie?.subtitleLanguages?.length" class="text-medium-emphasis text-caption">
-                None
+                {{ t('movie.subtitlesNone') }}
               </span>
             </div>
           </div>
+          <div class="mt-4 d-flex justify-space-between align-center">
+            <div v-if="hasCastOrCrew">
+              <div class="text-subtitle-2 font-weight-medium mb-1">
+                {{ t('movie.castAndCrew') }}
+              </div>
+              <div class="text-caption text-medium-emphasis">
+                <div v-if="movie?.directors?.length">
+                  <strong>{{ t('movie.directors') }}:</strong> {{ movie.directors.join(', ') }}
+                </div>
+                <div v-if="movie?.producers?.length">
+                  <strong>{{ t('movie.producers') }}:</strong> {{ movie.producers.join(', ') }}
+                </div>
+                <div v-if="movie?.cast?.length">
+                  <strong>{{ t('movie.mainCast') }}:</strong>
+                  {{ movie.cast.map((c) => (c.role ? `${c.name} (${c.role})` : c.name)).join(', ') }}
+                </div>
+              </div>
+            </div>
+            <v-btn
+              size="small"
+              variant="outlined"
+              color="primary"
+              @click="toggleFavorite"
+            >
+              <v-icon
+                start
+                :icon="isFavorite ? 'mdi-heart' : 'mdi-heart-outline'"
+              />
+              <span>{{ isFavorite ? t('movie.favorited') : t('movie.favorite') }}</span>
+            </v-btn>
+          </div>
         </v-card-text>
       </v-card>
+      <v-skeleton-loader
+        v-else
+        type="image, list-item-two-line"
+        class="mb-4"
+        height="400"
+      />
     </v-col>
   </v-row>
 
   <v-row class="mt-4">
     <v-col cols="12">
       <v-card>
-        <v-card-title>Comments</v-card-title>
+        <v-card-title>{{ t('movie.comments') }}</v-card-title>
         <v-card-text>
-          <v-list>
+          <v-skeleton-loader
+            v-if="commentsLoading"
+            type="list-item-two-line"
+            class="mb-2"
+          />
+          <v-list v-else>
             <v-list-item
               v-for="comment in comments"
               :key="comment.id"
-              :title="comment.author?.username || 'User'"
-              :subtitle="comment.content"
-            />
+            >
+              <template #prepend>
+                <v-avatar size="40">
+                  <v-img
+                    :src="comment.author?.avatarUrl || defaultAvatar"
+                    alt="avatar"
+                  />
+                </v-avatar>
+              </template>
+              <v-list-item-title>
+                <RouterLink
+                  v-if="comment.author?.id"
+                  :to="`/users/${comment.author.id}`"
+                  class="text-decoration-none font-weight-medium"
+                >
+                  {{ comment.author.username || 'User' }}
+                </RouterLink>
+                <span v-else class="font-weight-medium">
+                  {{ comment.author?.username || 'User' }}
+                </span>
+              </v-list-item-title>
+              <v-list-item-subtitle>
+                {{ comment.content }}
+              </v-list-item-subtitle>
+            </v-list-item>
           </v-list>
-          <v-textarea v-model="newComment" label="Add a comment" rows="2" />
+          <v-textarea v-model="newComment" :label="t('movie.addComment')" rows="2" />
           <v-btn
             color="primary"
             class="mt-2"
             :disabled="newComment.length === 0 || loading"
             @click="submitComment"
           >
-            Post
+            {{ t('movie.postComment') }}
           </v-btn>
           <v-alert
             v-if="commentError"
@@ -140,6 +213,7 @@
 
 <script setup lang="ts">
 import { onMounted, ref, computed } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { useRoute } from 'vue-router';
 import { useApi } from '../composables/useApi';
 import type { CommentDTO, MovieDetail, UserMovieStatus, LanguageCode } from '@hypertube/shared/types';
@@ -153,8 +227,12 @@ const commentError = ref<string | null>(null);
 const streamUrl = ref<string | null>(null);
 const videoEl = ref<HTMLVideoElement | null>(null);
 const lastProgressUpdate = ref(0);
+const movieLoading = ref(false);
+const commentsLoading = ref(false);
+const defaultAvatar = 'https://placehold.co/80x80?text=User';
 
 const { request, api, loading, authToken } = useApi();
+const { t } = useI18n();
 
 const movieId = route.params.id as string;
 const fallbackPoster = 'https://placehold.co/400x600?text=Hypertube';
@@ -205,6 +283,13 @@ const movieLanguages = computed(() => {
 });
 const archiveMeta = computed(() => movie.value?.archiveMetadata || null);
 
+const hasCastOrCrew = computed(() => {
+  const m = movie.value;
+  return !!(m?.directors?.length || m?.producers?.length || m?.cast?.length);
+});
+
+const isFavorite = computed(() => Boolean(movie.value?.userStatus?.favorite));
+
 
 
 const submitComment = async () => {
@@ -216,13 +301,15 @@ const submitComment = async () => {
     comments.value = [created, ...comments.value];
     newComment.value = '';
   } else {
-    commentError.value = 'Failed to post comment';
+    commentError.value = t('movie.commentFailed');
   }
 };
 
 const loadComments = async () => {
+  commentsLoading.value = true;
   const res = await request<CommentDTO[]>('get', `/movies/${movieId}/comments`);
   comments.value = res || [];
+  commentsLoading.value = false;
 };
 
 const refreshSubtitlesOnce = async () => {
@@ -239,6 +326,7 @@ const refreshSubtitlesOnce = async () => {
 };
 
 const loadMovie = async () => {
+  movieLoading.value = true;
   const data = await request<MovieDetail>('get', `/movies/${movieId}`, {
     params: { lang: i18n.global.locale.value },
   });
@@ -254,14 +342,22 @@ const loadMovie = async () => {
       }, 5000);
     }
   }
-
-  await loadComments();
+  movieLoading.value = false;
 };
 
 const applyStatusUpdate = (status: UserMovieStatus | null) => {
   if (status && movie.value) {
     movie.value = { ...movie.value, userStatus: status };
   }
+};
+
+const toggleFavorite = async () => {
+  const status = await request<UserMovieStatus>('patch', `/movies/${movieId}/status`, {
+    data: {
+      favorite: !isFavorite.value,
+    },
+  });
+  applyStatusUpdate(status);
 };
 
 const markWatched = async () => {
@@ -287,5 +383,6 @@ const onProgress = async (event: Event) => {
 
 onMounted(() => {
   loadMovie();
+  loadComments();
 });
 </script>

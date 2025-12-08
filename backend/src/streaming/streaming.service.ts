@@ -16,7 +16,6 @@ export class StreamingService {
   async stream(movie: Movie, res: Response, range?: string, preferredLang?: string) {
     const torrentVersion = await this.torrentService.ping();
 
-    // TODO: replace this with real torrent logic
     this.logger.log(
       `Streaming requested movie=${movie.id} title="${movie.title}" storage=${
         movie.storagePath || 'n/a'
@@ -46,20 +45,6 @@ export class StreamingService {
       range: range || null,
       torrentClientVersion: torrentVersion,
     });
-  }
-
-  async logTorrentFiles(hash: string) {
-    if (!hash) {
-      this.logger.warn('logTorrentFiles called without a torrent hash');
-      return [];
-    }
-    const files = await this.torrentService.getFilesByHash(hash);
-    this.logger.log(
-      `qBittorrent files for hash=${hash}: count=${files?.length || 0} sample=${JSON.stringify(
-        files?.slice(0, 3),
-      )}`,
-    );
-    return files;
   }
 
   private selectTorrent(movie: Movie) {

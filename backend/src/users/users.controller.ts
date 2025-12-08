@@ -1,4 +1,17 @@
-import { Body, Controller, Get, Param, Patch, UseGuards, ForbiddenException, Post, BadRequestException, UploadedFile, UseInterceptors } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  Param,
+  Patch,
+  Post,
+  UploadedFile,
+  UseGuards,
+  UseInterceptors,
+  NotFoundException,
+} from '@nestjs/common';
 import { UsersService } from './users.service';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
@@ -33,10 +46,20 @@ export class UsersController {
     return this.usersService.sanitize(user);
   }
 
-  @Get(':id')
-  async findOne(@Param('id') id: string) {
+  @Get(':id/public')
+  async findOnePublic(@Param('id') id: string) {
     const user = await this.usersService.findPublicById(id);
     return user;
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get(':id')
+  async findOne(@Param('id') id: string) {
+    const user = await this.usersService.findById(id);
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+    return this.usersService.sanitize(user);
   }
 
   @UseGuards(JwtAuthGuard)

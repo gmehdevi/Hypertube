@@ -1,8 +1,8 @@
-import { Controller, Get, Param, Post, Body, Query, UseGuards, Res, Headers } from '@nestjs/common';
+import { Controller, Get, Param, Query, UseGuards, Res, Headers } from '@nestjs/common';
 import { MoviesService } from './movies.service';
-import { CreateMovieDto } from './dto/create-movie.dto';
 import { QueryMoviesDto } from './dto/query-movies.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../common/guards/optional-jwt-auth.guard';
 import { Response } from 'express';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { User } from '../users/entities/user.entity';
@@ -14,15 +14,9 @@ import { User } from '../users/entities/user.entity';
 export class MoviesController {
   constructor(private readonly moviesService: MoviesService) {}
 
-  @UseGuards(JwtAuthGuard)
-  @Post()
-  create(@Body() dto: CreateMovieDto) {
-    return this.moviesService.create(dto);
-  }
-
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(OptionalJwtAuthGuard)
   @Get()
-  findAll(@Query() query: QueryMoviesDto, @CurrentUser() user: User) {
+  findAll(@Query() query: QueryMoviesDto, @CurrentUser() user: User | null) {
     const lang = query.lang || user?.preferredLanguage;
     return this.moviesService.findAll(query, user?.id, lang);
   }

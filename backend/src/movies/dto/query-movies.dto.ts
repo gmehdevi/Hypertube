@@ -1,4 +1,4 @@
-import { IsIn, IsNumber, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsBoolean, IsIn, IsNumber, IsOptional, IsString, Max, Min } from 'class-validator';
 import { Transform } from 'class-transformer';
 
 export class QueryMoviesDto {
@@ -20,6 +20,10 @@ export class QueryMoviesDto {
   search?: string;
 
   @IsOptional()
+  @IsIn(['tmdb', 'archive', 'both'])
+  source?: 'tmdb' | 'archive' | 'both' = 'both';
+
+  @IsOptional()
   @IsIn(['title', 'year', 'rating'])
   sortBy?: 'title' | 'year' | 'rating' = 'title';
 
@@ -30,4 +34,32 @@ export class QueryMoviesDto {
   @IsOptional()
   @IsString()
   lang?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => (value !== undefined && value !== null ? parseInt(value, 10) : undefined))
+  @IsNumber()
+  @Min(0)
+  minYear?: number;
+
+  @IsOptional()
+  @Transform(({ value }) => (value !== undefined && value !== null ? parseInt(value, 10) : undefined))
+  @IsNumber()
+  @Min(0)
+  maxYear?: number;
+
+  @IsOptional()
+  @Transform(({ value }) => (value !== undefined && value !== null ? parseFloat(value) : undefined))
+  @IsNumber()
+  @Min(0)
+  @Max(10)
+  minRating?: number;
+
+  @IsOptional()
+  @IsString()
+  genre?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => value === 'true' || value === true)
+  @IsBoolean()
+  favoritesOnly?: boolean;
 }

@@ -13,4 +13,8 @@ export class UpdateStatusDto {
   @IsNumber()
   @Min(0)
   progressSeconds?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  favorite?: boolean;
 }

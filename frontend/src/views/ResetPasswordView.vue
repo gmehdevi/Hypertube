@@ -4,9 +4,13 @@
     <v-card-text>
       <v-form>
         <v-text-field v-model="token" label="Token" prepend-inner-icon="mdi-key" />
-        <v-text-field v-model="newPassword" label="New password" type="password" />
+        <v-text-field
+          v-model="newPassword"
+          :label="t('auth.newPassword')"
+          type="password"
+        />
         <v-btn color="primary" class="mt-4" block :disabled="newPassword.length < 8 || loading" @click="submit">
-          Reset password
+          {{ t('auth.resetPasswordCta') }}
         </v-btn>
         <v-alert v-if="message" type="success" class="mt-3" density="comfortable" variant="tonal">
           {{ message }}
@@ -41,10 +45,10 @@ const submit = async () => {
     data: { token: token.value, newPassword: newPassword.value },
   });
   if (res) {
-    message.value = 'Password updated. You can now log in.';
+    message.value = t('auth.passwordUpdated');
     setTimeout(() => router.push('/login'), 1000);
   } else {
-    error.value = 'Invalid or expired token';
+    error.value = t('auth.invalidOrExpiredToken');
   }
 };
 </script>

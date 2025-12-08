@@ -3,9 +3,9 @@
     <v-card-title class="justify-center">{{ t('auth.forgotPassword') }}</v-card-title>
     <v-card-text>
       <v-form>
-        <v-text-field v-model="email" label="Email" prepend-inner-icon="mdi-email" />
+        <v-text-field v-model="email" :label="t('common.email')" prepend-inner-icon="mdi-email" />
         <v-btn color="primary" class="mt-4" block :disabled="!email.includes('@') || loading" @click="submit">
-          Send reset link
+          {{ t('auth.sendResetLink') }}
         </v-btn>
         <v-alert v-if="message" type="success" class="mt-3" density="comfortable" variant="tonal">
           {{ message }}
@@ -34,9 +34,9 @@ const submit = async () => {
   error.value = '';
   const res = await request('post', '/auth/forgot-password', { data: { email: email.value } });
   if (res !== null) {
-    message.value = 'If an account exists, a reset link was sent.';
+    message.value = t('auth.resetLinkSent');
   } else {
-    error.value = 'Unable to send reset link';
+    error.value = t('auth.resetLinkFailed');
   }
 };
 </script>

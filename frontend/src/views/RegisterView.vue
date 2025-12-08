@@ -5,22 +5,38 @@
       <v-form @submit.prevent="submit">
         <v-row>
           <v-col cols="12" md="6">
-            <v-text-field v-model="username" label="Username" prepend-inner-icon="mdi-account" />
+            <v-text-field
+              v-model="username"
+              :label="t('common.username')"
+              prepend-inner-icon="mdi-account"
+            />
           </v-col>
           <v-col cols="12" md="6">
-            <v-text-field v-model="email" label="Email" prepend-inner-icon="mdi-email" />
+            <v-text-field
+              v-model="email"
+              :label="t('common.email')"
+              prepend-inner-icon="mdi-email"
+            />
           </v-col>
           <v-col cols="12" md="6">
-            <v-text-field v-model="firstName" label="First name" />
+            <v-text-field v-model="firstName" :label="t('common.firstName')" />
           </v-col>
           <v-col cols="12" md="6">
-            <v-text-field v-model="lastName" label="Last name" />
+            <v-text-field v-model="lastName" :label="t('common.lastName')" />
           </v-col>
           <v-col cols="12" md="6">
-            <v-text-field v-model="password" label="Password" type="password" />
+            <v-text-field
+              v-model="password"
+              :label="t('common.password')"
+              type="password"
+            />
           </v-col>
           <v-col cols="12" md="6">
-            <v-select v-model="preferredLanguage" :items="languageOptions" label="Preferred language" />
+            <v-select
+              v-model="preferredLanguage"
+              :items="languageOptions"
+              :label="t('common.preferredLanguage')"
+            />
           </v-col>
         </v-row>
         <v-btn color="primary" class="mt-4" block :disabled="!canSubmit || loading" type="submit">

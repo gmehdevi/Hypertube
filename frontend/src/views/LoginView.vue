@@ -3,10 +3,19 @@
     <v-card-title class="justify-center">{{ t('common.login') }}</v-card-title>
     <v-card-text>
       <v-form @submit.prevent="submit">
-        <v-text-field v-model="usernameOrEmail" label="Username or email" prepend-inner-icon="mdi-account" />
-        <v-text-field v-model="password" label="Password" type="password" prepend-inner-icon="mdi-lock" />
+        <v-text-field
+          v-model="usernameOrEmail"
+          :label="t('auth.usernameOrEmail')"
+          prepend-inner-icon="mdi-account"
+        />
+        <v-text-field
+          v-model="password"
+          :label="t('common.password')"
+          type="password"
+          prepend-inner-icon="mdi-lock"
+        />
         <div class="d-flex justify-space-between align-center">
-          <v-checkbox v-model="rememberMe" label="Remember me" hide-details />
+          <v-checkbox v-model="rememberMe" :label="t('auth.rememberMe')" hide-details />
           <v-btn variant="text" :to="{ path: '/forgot-password' }">{{ t('auth.forgotPassword') }}</v-btn>
         </div>
         <v-btn color="primary" class="mt-4" block :disabled="!canSubmit || loading" type="submit">
@@ -20,7 +29,7 @@
     </v-card-text>
     <v-divider />
     <v-card-text>
-      <div class="text-caption mb-2">Or continue with</div>
+      <div class="text-caption mb-2">{{ t('auth.orContinueWith') }}</div>
       <div class="d-flex flex-column ga-2 mt-2">
         <v-btn
           variant="outlined"
@@ -39,6 +48,14 @@
           :href="`${api.defaults.baseURL}/auth/google`"
         >
           Google
+        </v-btn>
+        <v-btn
+          variant="outlined"
+          block
+          prepend-icon="mdi-github"
+          :href="`${api.defaults.baseURL}/auth/github`"
+        >
+          GitHub
         </v-btn>
       </div>
     </v-card-text>

@@ -7,7 +7,6 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import { Comment } from '../../comments/entities/comment.entity';
-import { UserMovieStatus } from '../../user-status/entities/user-movie-status.entity';
 
 @Entity('movies')
 export class Movie {
@@ -82,7 +81,4 @@ export class Movie {
 
   @OneToMany(() => Comment, (comment) => comment.movie)
   comments?: Comment[];
-
-  @OneToMany(() => UserMovieStatus, (status) => status.movie)
-  userStatuses?: UserMovieStatus[];
 }

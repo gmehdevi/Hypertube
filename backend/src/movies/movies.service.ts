@@ -1,12 +1,10 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
-import axios from 'axios';
 import { ConfigService } from '@nestjs/config';
 import { Movie } from './entities/movie.entity';
 import { QueryMoviesDto } from './dto/query-movies.dto';
 import type { Paginated } from '@hypertube/shared/types';
-import { isUUID } from 'class-validator';
 import { UserMovieStatus } from '../user-status/entities/user-movie-status.entity';
 import * as TorrentSearchApi from 'torrent-search-api';
 import type { Torrent } from 'torrent-search-api';
@@ -23,17 +21,23 @@ import {
   archiveIdentifierFromId,
   ArchiveFile,
 } from './archive.provider';
+import {
+  tmdbDiscoverMovies,
+  tmdbGetMovieDetails,
+  tmdbListPopular,
+  tmdbSearchMovies,
+  tmdbSearchSingleByTitle,
+  mapTmdbItemToMovie,
+  applyTmdbCredits,
+} from './tmdb.provider';
 
 type TorrentSource = 'archive' | 'torrentsearch';
-type CatalogSource = 'tmdb' | 'archive';
 type MovieTorrent = NonNullable<Movie['torrents']>[number];
 
 @Injectable()
 export class MoviesService {
   private logger = new Logger(MoviesService.name);
-  private readonly movieSources: CatalogSource[];
   private readonly useArchiveCatalog: boolean;
-  private useTmdbCatalog: boolean;
   private readonly torrentSources: TorrentSource[];
   private readonly archiveCollections: string[];
 
@@ -44,13 +48,8 @@ export class MoviesService {
     private streamSvc: StreamingService,
     private subs: SubtitlesService,
   ) {
-    this.movieSources = this.parseMovieSources(this.config.get<string>('MOVIE_SOURCES', 'tmdb,archive'));
-    this.useArchiveCatalog = this.movieSources.includes('archive');
-    this.useTmdbCatalog = this.movieSources.includes('tmdb');
-    if (!this.useArchiveCatalog && !this.useTmdbCatalog) {
-      this.useTmdbCatalog = true;
-    }
-    this.torrentSources = this.deriveTorrentSources(this.movieSources);
+    this.useArchiveCatalog = true;
+    this.torrentSources = ['archive', 'torrentsearch'];
     this.archiveCollections = this.parseArchiveCollections(
       this.config.get<string>('INTERNET_ARCHIVE_COLLECTIONS', ''),
     );
@@ -67,6 +66,9 @@ export class MoviesService {
   }
 
   private tmdbToken = this.config.get('TMDB_ACCESS_TOKEN');
+  private get useTmdbCatalog(): boolean {
+    return !!this.tmdbToken;
+  }
   private lang(l?: string) {
     if (!l) return undefined;
     if (l.startsWith('fr')) return 'fr-FR';
@@ -74,76 +76,43 @@ export class MoviesService {
     return l;
   }
 
-  private async tmdb<T>(path: string, params?: any) {
-    if (!this.tmdbToken) return null;
-    try {
-      const res = await axios.get<T>(`https://api.themoviedb.org/3${path}`, {
-        headers: { Authorization: `Bearer ${this.tmdbToken}` },
-        params,
-      });
-      return res.data;
-    } catch {
-      return null;
-    }
-  }
-
-  private item(i: any): Movie {
-    const releaseDate: string | null = i.release_date || i.first_air_date || null;
-    const year = releaseDate ? Number(String(releaseDate).slice(0, 4)) : undefined;
-
-    const runtimeMinutes: number | undefined =
-      typeof i.runtime === 'number'
-        ? i.runtime
-        : Array.isArray(i.episode_run_time) && i.episode_run_time.length > 0
-        ? i.episode_run_time[0]
-        : undefined;
-
-    const genres: string[] | undefined = Array.isArray(i.genres)
-      ? i.genres.map((g: any) => g?.name).filter(Boolean)
-      : undefined;
-  
-    const movie = {
-      id: String(i.id),
-      slug: String(i.id),
-      title: i.title || i.original_title || i.name || i.original_name,
-      originalTitle: i.original_title || i.original_name || undefined,
-      synopsis: i.overview,
-      posterUrl: i.poster_path ? `https://image.tmdb.org/t/p/w500${i.poster_path}` : undefined,
-      backdropUrl: i.backdrop_path ? `https://image.tmdb.org/t/p/w780${i.backdrop_path}` : undefined,
-      rating: i.vote_average,
-      year,
-      runtimeMinutes,
-      genres,
-      subtitleLanguages: [],
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      sources: [{ source: 'tmdb', id: String(i.id) }],
-      commentCount: 0,
-    } as Movie;
-    this.tagMovieSource(movie, 'tmdb');
-    return movie;
-  }
-  
-
   private async listPopular(p: number, lang?: string) {
-    if (!this.useTmdbCatalog || !this.tmdbToken) return [];
-    const res = await this.tmdb<any>('/movie/popular', { page: p, language: this.lang(lang) });
-    return res?.results?.map((r: any) => this.item(r)) ?? [];
+    if (!this.useTmdbCatalog) return [];
+    return tmdbListPopular(this.tmdbToken, p, this.lang(lang));
   }
 
-  private async listSearch(q: string, p: number, lang?: string) {
-    if (!this.useTmdbCatalog || !this.tmdbToken) return [];
-    const res = await this.tmdb<any>('/search/movie', { query: q, page: p, include_adult: false, language: this.lang(lang) });
-    return res?.results?.map((r: any) => this.item(r)) ?? [];
+  private async listSearch(q: string, p: number, lang?: string, query?: QueryMoviesDto) {
+    if (!this.useTmdbCatalog) return [];
+    return tmdbSearchMovies(this.tmdbToken, q, p, this.lang(lang), {
+      minYear: query?.minYear,
+      maxYear: query?.maxYear,
+    });
+  }
+
+  private async listDiscover(p: number, lang?: string, query?: QueryMoviesDto) {
+    if (!this.useTmdbCatalog) return [];
+    return tmdbDiscoverMovies(this.tmdbToken, p, this.lang(lang), {
+      sortBy: query?.sortBy,
+      order: query?.order,
+      minYear: query?.minYear,
+      maxYear: query?.maxYear,
+      minRating: query?.minRating,
+      genre: query?.genre,
+    });
   }
 
   async findAll(q: QueryMoviesDto, uid?: string, lang?: string): Promise<Paginated<Movie>> {
     const page = q.page || 1;
     const limit = q.pageSize ?? 20;
     const term = q.search?.trim();
-    const { items, hasMore } = await this.fetchCatalogListings(term, page, limit, lang);
+    let { items, hasMore } = await this.fetchCatalogListings(term, page, limit, lang, q);
 
     await this.attachStatuses(items, uid);
+
+    if (uid && q.favoritesOnly) {
+      items = items.filter((movie) => (movie as any).userStatus?.favorite);
+      hasMore = false;
+    }
 
     return {
       items,
@@ -156,40 +125,33 @@ export class MoviesService {
   
 
   async findOne(id: string, uid?: string, lang?: string): Promise<Movie> {
-    if (isUUID(id)) {
-      const db = await this.movieRepo.findOne({ where: { id } });
-      if (db) {
-        await this.enrichWithTorrentSources(db);
-        return this.attachStatus(db, uid);
-      }
-    }
     const bySlug = await this.movieRepo.findOne({ where: { slug: id } });
     if (bySlug) {
-      await this.enrichWithTorrentSources(bySlug);
+      await this.subs.prefetch(bySlug, lang);
       return this.attachStatus(bySlug, uid);
     }
 
     if (this.useArchiveCatalog && isArchiveMovieId(id)) {
       const archiveMovie = await fetchArchiveMovie(archiveIdentifierFromId(id));
       if (!archiveMovie) throw new NotFoundException('Movie not found');
-      await this.enrichWithTorrentSources(archiveMovie);
+      await this.enrichArchiveMovieMetadata(archiveMovie, lang);
+      await this.subs.prefetch(archiveMovie, lang);
       return this.attachStatus(archiveMovie, uid);
     }
 
     if (this.useTmdbCatalog && /^\d+$/.test(id)) {
-      const info = await this.tmdb<any>(`/movie/${id}`, {
-        language: this.lang(lang),
-        append_to_response: 'external_ids',
-      });
+      const info = await tmdbGetMovieDetails(this.tmdbToken, id, this.lang(lang), true);
       if (!info) throw new NotFoundException('Movie not found');
 
       const movie = {
-        ...this.item(info),
+        ...mapTmdbItemToMovie(info),
         imdbId: info.external_ids?.imdb_id ?? undefined,
         synopsis: info.overview,
       } as Movie;
 
-      await Promise.all([this.subs.prefetch(movie, lang), this.enrichWithTorrentSources(movie)]);
+      applyTmdbCredits(info, movie);
+
+      await this.subs.prefetch(movie, lang);
       return this.attachStatus(movie, uid);
     }
 
@@ -201,23 +163,41 @@ export class MoviesService {
     page: number,
     limit: number,
     lang?: string,
+    query?: QueryMoviesDto,
   ) {
     const jobs: Array<Promise<Movie[]>> = [];
+    const source = query?.source || 'both';
+    const enableTmdb = (!!this.tmdbToken) && (source === 'tmdb' || source === 'both');
+    const enableArchive = this.useArchiveCatalog && (source === 'archive' || source === 'both');
 
     const addJob = (enabled: boolean, job: () => Promise<Movie[]>) => {
       if (enabled) jobs.push(job());
     };
 
     if (term) {
-      addJob(this.useTmdbCatalog, () => this.listSearch(term, page, lang));
-      addJob(this.useArchiveCatalog, () => this.listArchiveSearch(term, page, limit));
+      addJob(enableTmdb, () => this.listSearch(term, page, lang, query));
+      addJob(enableArchive, () => this.listArchiveSearch(term, page, limit, query));
     } else {
-      addJob(this.useTmdbCatalog, () => this.listPopular(page, lang));
-      addJob(this.useArchiveCatalog, () => this.listArchivePopular(page, limit));
+      const hasTmdbFilters = Boolean(
+        query?.minYear ||
+          query?.maxYear ||
+          typeof query?.minRating === 'number' ||
+          query?.genre ||
+          (query?.sortBy && query.sortBy !== 'title') ||
+          (query?.sortBy === 'title' && query?.order && query.order !== 'ASC'),
+      );
+      if (hasTmdbFilters) {
+        addJob(enableTmdb, () => this.listDiscover(page, lang, query));
+      } else {
+        addJob(enableTmdb, () => this.listPopular(page, lang));
+      }
+      addJob(enableArchive, () => this.listArchivePopular(page, limit, query));
     }
 
     const lists = jobs.length ? await Promise.all(jobs) : [];
-    const items = this.mergeMovieLists(lists).filter((movie) => !!movie?.title);
+    let items = this.mergeMovieLists(lists).filter((movie) => !!movie?.title);
+    items = this.applyFilters(items, query);
+    items = this.applySort(items, query);
     const hasMore = lists.some((list) => list.length >= limit);
 
     return { items, hasMore };
@@ -234,37 +214,48 @@ export class MoviesService {
 
   async stream(id: string, res: Response, range?: string, lang?: string) {
     const movie = await this.findOne(id, undefined, lang);
+    await this.enrichWithTorrentSources(movie);
     return this.streamSvc.stream(movie, res, range, lang);
   }
 
-  private async listArchivePopular(page: number, limit: number): Promise<Movie[]> {
+  private async listArchivePopular(page: number, limit: number, query?: QueryMoviesDto): Promise<Movie[]> {
     if (!this.useArchiveCatalog) return [];
     const docs = await popularArchiveDocs({
       page,
       rows: limit,
       collections: this.archiveCollections,
+      minYear: query?.minYear,
+      maxYear: query?.maxYear,
+      genre: query?.genre,
+      sortBy: query?.sortBy,
+      order: query?.order,
     });
     return docs.map((doc) => archiveDocToMovie(doc));
   }
 
-  private async listArchiveSearch(term: string, page: number, limit: number): Promise<Movie[]> {
+  private async listArchiveSearch(term: string, page: number, limit: number, query?: QueryMoviesDto): Promise<Movie[]> {
     if (!this.useArchiveCatalog) return [];
     const docs = await searchArchiveDocs({
       query: term,
       page,
       rows: limit,
       collections: this.archiveCollections,
+      minYear: query?.minYear,
+      maxYear: query?.maxYear,
+      genre: query?.genre,
+      sortBy: query?.sortBy,
+      order: query?.order,
     });
     return docs.map((doc) => archiveDocToMovie(doc));
   }
 
   private async attachStatuses(m: Movie[], uid?: string) {
     if (!uid) return;
-    const ids = m.filter((x) => isUUID(x.id)).map((x) => x.id);
+    const ids = m.map((x) => x.id);
     if (!ids.length) return;
-    const rows = await this.statRepo.find({ where: { userId: uid, movieId: In(ids) } });
-    const map = new Map(rows.map(x => [x.movieId, x]));
-    m.forEach(x => (x as any).userStatus = map.get(x.id));
+    const rows = await this.statRepo.find({ where: { userId: uid, movieId: In(ids as string[]) } });
+    const map = new Map(rows.map((x) => [x.movieId, x]));
+    m.forEach((x) => ((x as any).userStatus = map.get(x.id)));
   }
 
   private async attachStatus(m: Movie, uid?: string) {
@@ -285,32 +276,66 @@ export class MoviesService {
     return Array.from(map.values());
   }
 
+  private applyFilters(items: Movie[], query?: QueryMoviesDto): Movie[] {
+    if (!query) return items;
+    const { minYear, maxYear, minRating, genre } = query;
+    const normalizedGenre = genre?.toLowerCase().trim();
+
+    return items.filter((movie) => {
+      if (minYear && (movie.year ?? 0) < minYear) return false;
+      if (maxYear && (movie.year ?? 0) > maxYear) return false;
+      if (typeof minRating === 'number') {
+        const rating = typeof movie.rating === 'number' ? movie.rating : undefined;
+        const isArchive =
+          isArchiveMovieId(movie.id) ||
+          Array.isArray((movie as any).sourceHints) &&
+            (movie as any).sourceHints.includes('internet-archive') ||
+          Array.isArray(movie.sources) &&
+            movie.sources.some((s) => s?.source === 'internet-archive');
+        if (!isArchive) {
+          if (rating === undefined || rating < minRating) return false;
+        } else if (typeof rating === 'number' && rating < minRating) {
+          return false;
+        }
+      }
+      if (normalizedGenre) {
+        const genres = Array.isArray(movie.genres) ? movie.genres : [];
+        const hasGenre = genres.some((g) => g.toLowerCase() === normalizedGenre);
+        if (!hasGenre) return false;
+      }
+      return true;
+    });
+  }
+
+  private applySort(items: Movie[], query?: QueryMoviesDto): Movie[] {
+    const sortBy = query?.sortBy || 'title';
+    const order = (query?.order || 'ASC').toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
+    const factor = order === 'DESC' ? -1 : 1;
+
+    const sorted = [...items];
+    sorted.sort((a, b) => {
+      if (sortBy === 'title') {
+        const at = (a.title || '').toLocaleLowerCase();
+        const bt = (b.title || '').toLocaleLowerCase();
+        if (at < bt) return -1 * factor;
+        if (at > bt) return 1 * factor;
+        return 0;
+      }
+      const av = sortBy === 'year' ? (a.year ?? 0) : (typeof a.rating === 'number' ? a.rating : 0);
+      const bv = sortBy === 'year' ? (b.year ?? 0) : (typeof b.rating === 'number' ? b.rating : 0);
+      if (av < bv) return -1 * factor;
+      if (av > bv) return 1 * factor;
+      return 0;
+    });
+    return sorted;
+  }
+
   private parseArchiveCollections(raw?: string): string[] {
     if (!raw) return [];
     return raw
       .split(',')
       .map((value) => value.trim())
       .filter(Boolean);
-  }
-
-  private parseMovieSources(raw?: string): CatalogSource[] {
-    const normalized = (raw || 'tmdb,archive')
-      .split(',')
-      .map((value) => value.trim().toLowerCase())
-      .filter(Boolean)
-      .map((value) => (value === 'archive' ? 'archive' : 'tmdb'));
-    return normalized.length ? Array.from(new Set(normalized)) : ['tmdb'];
-  }
-
-  private deriveTorrentSources(sources: CatalogSource[]): TorrentSource[] {
-    const derived: TorrentSource[] = [];
-    if (sources.includes('archive')) {
-      derived.push('archive');
-    }
-    if (sources.includes('tmdb')) {
-      derived.push('torrentsearch');
-    }
-    return derived.length ? derived : ['torrentsearch'];
   }
 
   private tagMovieSource(movie: Movie, hint: string) {
@@ -480,4 +505,83 @@ export class MoviesService {
     });
     return Array.from(deduped.values());
   }
+
+  private async enrichArchiveMovieMetadata(movie: Movie, lang?: string) {
+    const needsTmdb =
+      !movie.imdbId ||
+      typeof movie.rating !== 'number' ||
+      !movie.runtimeMinutes ||
+      !(movie as any).cast ||
+      !(movie as any).directors;
+
+    if (!needsTmdb || !this.useTmdbCatalog) {
+      return;
+    }
+
+    const title = movie.title?.trim();
+    if (!title) return;
+
+    const candidate = await tmdbSearchSingleByTitle(this.tmdbToken, title, this.lang(lang));
+    if (!candidate) return;
+
+    const tmdbId = candidate.id;
+    if (!tmdbId) return;
+
+    const info = await tmdbGetMovieDetails(this.tmdbToken, String(tmdbId), this.lang(lang), true);
+    if (!info) return;
+
+    const releaseDate: string | null = info.release_date || info.first_air_date || null;
+    const year = releaseDate ? Number(String(releaseDate).slice(0, 4)) : undefined;
+
+    const runtimeMinutes: number | undefined =
+      typeof info.runtime === 'number'
+        ? info.runtime
+        : Array.isArray(info.episode_run_time) && info.episode_run_time.length > 0
+        ? info.episode_run_time[0]
+        : undefined;
+
+    const genres: string[] | undefined = Array.isArray(info.genres)
+      ? info.genres.map((g: any) => g?.name).filter(Boolean)
+      : undefined;
+
+    if (!movie.year && year) {
+      movie.year = year;
+    }
+    if (typeof movie.rating !== 'number' && typeof info.vote_average === 'number') {
+      movie.rating = info.vote_average;
+    }
+    if (!movie.runtimeMinutes && runtimeMinutes) {
+      movie.runtimeMinutes = runtimeMinutes;
+    }
+    if (info.overview) {
+      movie.synopsis = info.overview;
+    }
+    if (!movie.posterUrl && info.poster_path) {
+      movie.posterUrl = `https://image.tmdb.org/t/p/w500${info.poster_path}`;
+    }
+    if (!movie.backdropUrl && info.backdrop_path) {
+      movie.backdropUrl = `https://image.tmdb.org/t/p/w780${info.backdrop_path}`;
+    }
+    if (!movie.genres && genres?.length) {
+      movie.genres = genres;
+    }
+    if (!movie.imdbId && info.external_ids?.imdb_id) {
+      movie.imdbId = info.external_ids.imdb_id;
+    }
+
+    const existingSources = Array.isArray(movie.sources) ? movie.sources : [];
+    const hasTmdbSource = existingSources.some(
+      (s) => s?.source === 'tmdb' && String(s.id) === String(tmdbId),
+    );
+    if (!hasTmdbSource) {
+      movie.sources = [
+        ...existingSources,
+        { source: 'tmdb', id: String(tmdbId) },
+      ];
+    }
+
+    this.tagMovieSource(movie, 'tmdb');
+    applyTmdbCredits(info, movie);
+  }
+
 }

@@ -44,6 +44,9 @@ export class User {
   @Column({ name: 'google_id', type: 'varchar', nullable: true })
   googleId?: string;
 
+  @Column({ name: 'github_id', type: 'varchar', nullable: true })
+  githubId?: string;
+
   @Column({ name: 'password_reset_token', nullable: true, select: false })
   passwordResetToken?: string;
 

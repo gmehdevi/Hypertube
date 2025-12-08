@@ -56,6 +56,7 @@ export interface MovieDetail extends MovieSummary {
   cast?: CastMember[];
   directors?: string[];
   writers?: string[];
+   producers?: string[];
   subtitles?: SubtitleTrack[];
   storagePath?: string;
 }

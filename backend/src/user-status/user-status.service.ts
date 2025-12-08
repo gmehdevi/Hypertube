@@ -23,6 +23,9 @@ export class UserStatusService {
       });
     }
     status.watched = dto.watched ?? status.watched ?? false;
+    if (dto.favorite !== undefined) {
+      status.favorite = dto.favorite;
+    }
     if (dto.progressSeconds !== undefined) {
       status.progressSeconds = dto.progressSeconds;
     }
@@ -32,5 +35,14 @@ export class UserStatusService {
 
   async forUserAndMovie(userId: string, movieId: string): Promise<UserMovieStatus | null> {
     return this.statusRepository.findOne({ where: { userId, movieId } });
+  }
+
+  async latestFavorites(limit = 50): Promise<UserMovieStatus[]> {
+    return this.statusRepository.find({
+      where: { favorite: true },
+      order: { lastWatchedAt: 'DESC' },
+      take: limit,
+      relations: ['user'],
+    });
   }
 }

@@ -100,6 +100,9 @@ export class CommentsService {
       content: comment.content,
       createdAt: comment.createdAt.toISOString(),
       updatedAt: comment.updatedAt?.toISOString(),
+      movieTitle: comment.movie.title,
+      movieSlug: comment.movie.slug,
+      moviePosterUrl: comment.movie.posterUrl ?? null,
     };
   }
 

@@ -6,4 +6,5 @@ export interface UserMovieStatus {
   watched: boolean;
   progressSeconds?: number;
   lastWatchedAt?: IsoDateString;
+  favorite?: boolean;
 }

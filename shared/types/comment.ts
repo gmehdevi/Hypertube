@@ -8,6 +8,9 @@ export interface CommentDTO {
   content: string;
   createdAt: IsoDateString;
   updatedAt?: IsoDateString;
+  movieTitle?: string;
+  movieSlug?: string;
+  moviePosterUrl?: string | null;
 }
 
 export interface CommentCreatePayload {

@@ -23,28 +23,18 @@ export class UsersService {
       throw new ConflictException('User with same email or username already exists');
     }
 
-    
-    console.log('UsersService.create hashing password for', payload.username);
     let passwordHash: string;
     try {
       passwordHash = await hashPassword(payload.password);
     } catch (hashErr) {
-      
-      console.error('UsersService.create hash failed', hashErr);
       throw hashErr;
     }
-    
-    console.log('UsersService.create hash complete for', payload.username);
     const user = this.usersRepository.create({
       ...payload,
       passwordHash,
     });
     try {
-      
-      console.log('UsersService.create saving user', { username: user.username, email: user.email });
       const saved = await this.usersRepository.save(user);
-      
-      console.log('UsersService.create saved user', { id: saved.id, email: saved.email, username: saved.username });
       return saved;
     } catch (err: any) {
       if (err?.code === '23505') {
@@ -89,12 +79,14 @@ export class UsersService {
     return qb.getOne();
   }
 
-  async findByOAuth(provider: '42' | 'google', oauthId: string): Promise<User | null> {
+  async findByOAuth(provider: '42' | 'google' | 'github', oauthId: string): Promise<User | null> {
     const where =
       provider === '42'
         ? { oauth42Id: oauthId }
         : provider === 'google'
         ? { googleId: oauthId }
+        : provider === 'github'
+        ? { githubId: oauthId }
         : undefined;
     if (!where) return null;
     return this.usersRepository.findOne({ where });
@@ -117,7 +109,7 @@ export class UsersService {
   }
 
   async upsertOAuthUser(params: {
-    provider: '42' | 'google';
+    provider: '42' | 'google' | 'github';
     oauthId: string;
     email?: string;
     username?: string;
@@ -134,8 +126,10 @@ export class UsersService {
     if (user) {
       if (params.provider === '42') {
         user.oauth42Id = params.oauthId;
-      } else {
+      } else if (params.provider === 'google') {
         user.googleId = params.oauthId;
+      } else if (params.provider === 'github') {
+        user.githubId = params.oauthId;
       }
       if (params.avatarUrl) user.avatarUrl = params.avatarUrl;
       return this.usersRepository.save(user);
@@ -154,6 +148,7 @@ export class UsersService {
       avatarUrl: params.avatarUrl,
       oauth42Id: params.provider === '42' ? params.oauthId : undefined,
       googleId: params.provider === 'google' ? params.oauthId : undefined,
+      githubId: params.provider === 'github' ? params.oauthId : undefined,
     });
     return this.usersRepository.save(user);
   }
@@ -208,7 +203,7 @@ export class UsersService {
   }
 
   sanitizePublic(user: User): Partial<User> {
-    const { email, oauth42Id, googleId, ...sanitized } = this.sanitize(user);
+    const { email, oauth42Id, googleId, githubId, ...sanitized } = this.sanitize(user);
     return sanitized;
   }
 }

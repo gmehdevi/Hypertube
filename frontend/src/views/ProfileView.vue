@@ -1,6 +1,6 @@
 <template>
   <v-card max-width="720" class="mx-auto my-8" elevation="3">
-    <v-card-title>My profile</v-card-title>
+    <v-card-title>{{ t('common.myProfile') }}</v-card-title>
     <v-card-text>
       <v-form>
         <v-row>
@@ -11,7 +11,7 @@
             <v-file-input
               v-model="avatarFile"
               accept="image/png, image/jpeg, image/webp"
-              label="Upload avatar"
+              :label="t('common.uploadAvatar')"
               dense
               prepend-inner-icon="mdi-camera"
               @change="validateAvatar"
@@ -20,27 +20,33 @@
           <v-col cols="12" md="8">
             <v-row>
               <v-col cols="12" md="6">
-                <v-text-field v-model="username" label="Username" />
+                <v-text-field v-model="username" :label="t('common.username')" />
               </v-col>
               <v-col cols="12" md="6">
-                <v-text-field v-model="email" label="Email" />
+                <v-text-field v-model="email" :label="t('common.email')" />
               </v-col>
               <v-col cols="12" md="6">
-                <v-text-field v-model="firstName" label="First name" />
+                <v-text-field v-model="firstName" :label="t('common.firstName')" />
               </v-col>
               <v-col cols="12" md="6">
-                <v-text-field v-model="lastName" label="Last name" />
+                <v-text-field v-model="lastName" :label="t('common.lastName')" />
               </v-col>
               <v-col cols="12" md="6">
-                <v-select v-model="preferredLanguage" :items="languageOptions" label="Preferred language" />
+                <v-select
+                  v-model="preferredLanguage"
+                  :items="languageOptions"
+                  :label="t('common.preferredLanguage')"
+                />
               </v-col>
               <v-col cols="12">
-                <v-textarea v-model="bio" label="Bio" />
+                <v-textarea v-model="bio" :label="t('common.bio')" />
               </v-col>
             </v-row>
           </v-col>
         </v-row>
-        <v-btn color="primary" class="mt-4" :loading="loading" @click="save">Save changes</v-btn>
+        <v-btn color="primary" class="mt-4" :loading="loading" @click="save">
+          {{ t('common.saveChanges') }}
+        </v-btn>
         <v-alert v-if="message" type="success" class="mt-2" density="compact" variant="tonal">
           {{ message }}
         </v-alert>
@@ -54,6 +60,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { useAuth } from '../composables/useAuth';
 import { useApi } from '../composables/useApi';
 import type { UserProfile } from '@hypertube/shared/types';
@@ -73,6 +80,7 @@ const message = ref('');
 const error = ref('');
 const { user, setUserProfile } = useAuth();
 const { request, api, loading } = useApi();
+const { t } = useI18n();
 
 const avatarPreview = computed(() => {
   if (avatarFile.value) return URL.createObjectURL(avatarFile.value);
@@ -85,12 +93,12 @@ const validateAvatar = () => {
   const file = avatarFile.value;
   const allowed = ['image/png', 'image/jpeg', 'image/webp'];
   if (!allowed.includes(file.type)) {
-    error.value = 'Only PNG, JPEG or WEBP images are allowed';
+    error.value = t('profile.avatarInvalidType');
     avatarFile.value = null;
     return;
   }
   if (file.size > 2 * 1024 * 1024) {
-    error.value = 'Image must be smaller than 2MB';
+    error.value = t('profile.avatarTooLarge');
     avatarFile.value = null;
   }
 };
@@ -116,16 +124,19 @@ const save = async () => {
     const res = await api.post('/users/me/avatar', form).catch(() => null);
     avatarUrl = res?.data?.avatarUrl;
   }
+  const payload: Record<string, unknown> = {
+    username: username.value,
+    email: email.value,
+    firstName: firstName.value,
+    lastName: lastName.value,
+    preferredLanguage: preferredLanguage.value,
+    bio: bio.value,
+  };
+  if (avatarUrl) {
+    payload.avatarUrl = avatarUrl;
+  }
   const updated = await request<UserProfile>('patch', `/users/${user.value.id}`, {
-    data: {
-      username: username.value,
-      email: email.value,
-      firstName: firstName.value,
-      lastName: lastName.value,
-      preferredLanguage: preferredLanguage.value,
-      bio: bio.value,
-      avatarUrl,
-    },
+    data: payload,
   });
   if (updated) {
     setUserProfile(updated);
@@ -134,9 +145,9 @@ const save = async () => {
     if (updated.avatarUrl) {
       avatarUrl = updated.avatarUrl;
     }
-    message.value = 'Profile updated';
+    message.value = t('profile.updateSuccess');
   } else {
-    error.value = 'Failed to update profile';
+    error.value = t('profile.updateFailed');
   }
 };
 

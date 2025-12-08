@@ -13,6 +13,7 @@ import { CommentsModule } from './comments/comments.module';
 import { UserStatusModule } from './user-status/user-status.module';
 import { TorrentModule } from './torrent/torrent.module';
 import { CleanupModule } from './cleanup/cleanup.module';
+import { ActivityModule } from './activity/activity.module';
 
 @Module({
   imports: [
@@ -42,6 +43,7 @@ import { CleanupModule } from './cleanup/cleanup.module';
     UserStatusModule,
     TorrentModule,
     CleanupModule,
+    ActivityModule,
   ],
   controllers: [AppController],
   providers: [AppService],
