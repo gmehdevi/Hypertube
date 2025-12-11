@@ -11,7 +11,7 @@
             @ended="markWatched"
             @timeupdate="onProgress"
           >
-            <source :src="streamUrl" type="video/mp4" />
+            <source :src="streamUrl" />
             <track
               v-for="lang in movie?.subtitleLanguages || []"
               :key="lang"
