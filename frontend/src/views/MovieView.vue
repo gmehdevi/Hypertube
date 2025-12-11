@@ -10,6 +10,8 @@
             class="w-100 h-100"
             @ended="markWatched"
             @timeupdate="onProgress"
+            @error="handleVideoError"
+            @loadstart="handleVideoLoadStart"
           >
             <source :src="streamUrl" />
             <track
@@ -230,6 +232,8 @@ const lastProgressUpdate = ref(0);
 const movieLoading = ref(false);
 const commentsLoading = ref(false);
 const defaultAvatar = 'https://placehold.co/80x80?text=User';
+const videoRetryCount = ref(0);
+const maxVideoRetries = 30;
 
 const { request, api, loading, authToken } = useApi();
 const { t } = useI18n();
@@ -325,6 +329,61 @@ const refreshSubtitlesOnce = async () => {
   }
 };
 
+const handleVideoError = (event: Event) => {
+  console.error('Video error:', event);
+  const video = videoEl.value;
+  if (!video) return;
+
+  // Si le backend n'est pas encore prêt, retry après quelques secondes
+  if (videoRetryCount.value < maxVideoRetries) {
+    videoRetryCount.value++;
+    console.log(`Retrying video load (attempt ${videoRetryCount.value}/${maxVideoRetries})...`);
+    setTimeout(() => {
+      if (video && streamUrl.value) {
+        video.load(); // Force reload
+      }
+    }, 1000);
+  }
+};
+
+const handleVideoLoadStart = () => {
+  console.log('Video load started', {
+    streamUrl: streamUrl.value,
+    hasVideo: !!videoEl.value,
+    videoSrc: videoEl.value?.currentSrc,
+  });
+  videoRetryCount.value = 0; // Reset retry count on successful load start
+};
+
+const waitForStreamReady = async (maxAttempts = 30): Promise<boolean> => {
+  const url = `${streamBase.value}${tokenQuery.value}`;
+  
+  for (let i = 0; i < maxAttempts; i++) {
+    try {
+      console.log(`Checking if stream is ready (attempt ${i + 1}/${maxAttempts})...`);
+      const response = await fetch(url, {
+        method: 'HEAD',
+        headers: authToken.value ? { Authorization: `Bearer ${authToken.value}` } : {},
+      });
+      
+      if (response.ok || response.status === 206) {
+        console.log('Stream is ready!');
+        return true;
+      }
+      
+      console.log(`Stream not ready yet (status ${response.status}), retrying...`);
+    } catch (error) {
+      console.log('Stream check failed:', error);
+    }
+    
+    // Attendre 1 secondes avant de réessayer
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  
+  console.error('Stream failed to become ready after', maxAttempts, 'attempts');
+  return false;
+};
+
 const loadMovie = async () => {
   movieLoading.value = true;
   const data = await request<MovieDetail>('get', `/movies/${movieId}`, {
@@ -334,7 +393,17 @@ const loadMovie = async () => {
   if (data) {
     movie.value = data;
 
-    streamUrl.value = `${streamBase.value}${tokenQuery.value}`;
+    // Ne pas définir streamUrl immédiatement - attendre que le backend soit prêt
+    console.log('Waiting for stream to be ready...');
+    const isReady = await waitForStreamReady();
+    
+    if (isReady) {
+      const url = `${streamBase.value}${tokenQuery.value}`;
+      console.log('Setting streamUrl:', url);
+      streamUrl.value = url;
+    } else {
+      console.error('Could not start stream - backend not ready');
+    }
 
     if (!data.subtitleLanguages || data.subtitleLanguages.length === 0) {
       setTimeout(() => {

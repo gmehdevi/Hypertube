@@ -238,61 +238,92 @@ export class TorrentService {
 
 	async waitForPlayableFile(
 		hash: string,
-		minSizeBytes = 5 * 1024 * 1024,
-		attempts = 5,
+		attempts = 30,
 	): Promise<string | null> {
-		this.logger.log(`Waiting for playable file hash=${hash} minSize=${(minSizeBytes / 1024 / 1024).toFixed(2)}MB maxAttempts=${attempts}`);
+		this.logger.log(`Waiting for playable file hash=${hash} maxAttempts=${attempts}`);
 
 		let lastFilePath: string | null = null;
-		let consecutiveNoFiles = 0;
 
 		for (let i = 0; i < attempts; i++) {
 			try {
-				const filePath = await this.getTorrentFilePath(hash);
-				if (filePath) {
-					consecutiveNoFiles = 0; // Reset
-					lastFilePath = filePath;
-					const stat = await fs.promises.stat(filePath).catch(() => null);
-					if (stat) {
-						const sizeMB = (stat.size / 1024 / 1024).toFixed(2);
-						const minMB = (minSizeBytes / 1024 / 1024).toFixed(2);
-
-						if (stat.size >= minSizeBytes) {
-							this.logger.log(`File ready for streaming: ${filePath} (${sizeMB}MB)`);
-							return filePath;
-						}
-
-						// Log toutes les 10 tentatives pour éviter le spam
-						if (i % 10 === 0 || i < 5) {
-							this.logger.debug(`File ${sizeMB}MB / ${minMB}MB required (attempt ${i + 1}/${attempts})`);
-						}
-					} else {
-						if (i < 5 || i % 10 === 0) {
-							this.logger.debug(`File path exists but not on disk yet: ${filePath} (attempt ${i + 1}/${attempts})`);
-						}
-					}
-				} else {
-					this.logger.debug(`No file path found yet for hash=${hash}`);
+				// Vérifier l'état du torrent
+				const torrent = await this.findTorrentByHash(hash);
+				if (!torrent) {
+					this.logger.warn(`Torrent not found: hash=${hash}`);
 					return null;
 				}
-			} catch (err) {
-				this.logger.debug(`Error checking file (attempt ${i + 1}/${attempts}): ${err}`);
+
+				const filePath = await this.getTorrentFilePath(hash);
+				if (!filePath) {
+					if (i < 3) {
+						this.logger.debug(`No file path yet (attempt ${i + 1}/${attempts})`);
+					}
+					await new Promise((resolve) => setTimeout(resolve, 2000));
+					continue;
+				}
+
+				lastFilePath = filePath;
+
+				// Vérifier si le fichier existe et a des données réelles
+				const stat = await fs.promises.stat(filePath).catch(() => null);
+				if (!stat) {
+					if (i < 5 || i % 10 === 0) {
+						this.logger.debug(`File not on disk yet: ${filePath} (attempt ${i + 1}/${attempts})`);
+					}
+					await new Promise((resolve) => setTimeout(resolve, 2000));
+					continue;
+				}
+
+				const sizeMB = (stat.size / 1024 / 1024).toFixed(2);
+				const progressPct = (torrent.progress * 100).toFixed(2);
+				const dlspeedKB = (torrent.dlspeed / 1024).toFixed(2);
+
+				// Dès que le fichier existe sur le disque, on peut streamer
+				// Le ReadStream attendra automatiquement les données si elles ne sont pas encore là
+				if (stat.size > 0) {
+					this.logger.log(
+						`File ready for streaming: ${filePath} (${sizeMB}MB on disk, ${progressPct}% complete, ${dlspeedKB} KB/s)`
+					);
+					return filePath;
+				}
+
+				// Afficher le progrès périodiquement
+				if (i === 0 || i % 5 === 0) {
+					this.logger.debug(
+						`Waiting for file creation: ${progressPct}% complete, ${dlspeedKB} KB/s (attempt ${i + 1}/${attempts})`
+					);
+				}
+
+				// Log périodique
+				if (i % 5 === 0 || i < 3) {
+					this.logger.debug(
+						`Waiting for data: ${sizeMB}MB on disk, ${progressPct}% downloaded, ${dlspeedKB} KB/s ` +
+						`(attempt ${i + 1}/${attempts})`
+					);
+				}
+
+			} catch (err: any) {
+				this.logger.debug(`Error checking file (attempt ${i + 1}/${attempts}): ${err?.message || String(err)}`);
 			}
 
 			await new Promise((resolve) => setTimeout(resolve, 2000));
 		}
 
-		// Si on a trouvé un fichier (même s'il n'atteint pas la taille minimum), le retourner
+		// Dernière chance : si le fichier existe avec des données, le retourner
 		if (lastFilePath) {
 			const stat = await fs.promises.stat(lastFilePath).catch(() => null);
 			if (stat && stat.size > 0) {
+				const torrent = await this.findTorrentByHash(hash);
+				const progressPct = torrent ? (torrent.progress * 100).toFixed(2) : 'unknown';
 				const sizeMB = (stat.size / 1024 / 1024).toFixed(2);
-				this.logger.log(`Timeout reached but file exists: ${lastFilePath} (${sizeMB}MB) - streaming anyway`);
+				this.logger.log(
+					`Timeout reached but file exists: ${lastFilePath} (${sizeMB}MB, ${progressPct}% downloaded) - streaming anyway`
+				);
 				return lastFilePath;
 			}
 		}
 
-		this.logger.warn(`Timeout waiting for playable file hash=${hash} - no file found`);
+		this.logger.warn(`Timeout waiting for playable file hash=${hash} - no usable file found`);
 		return null;
 	}
 }

@@ -43,11 +43,11 @@ export class StreamingService {
 		const magnet = selectedTorrent.magnet || selectedTorrent.url;
 		if (!magnet) {
 			throw new HttpException('No magnet or URL available', HttpStatus.NOT_FOUND);
-		} else 	
+		} else
 			if (isHttpSource && url) {
-			console.debug(`Streaming directly from HTTP source: ${url}`);
-			return this.streamFromUrl(url, res, range);
-		}
+				console.debug(`Streaming directly from HTTP source: ${url}`);
+				return this.streamFromUrl(url, res, range);
+			}
 
 
 		// Ajouter le torrent à qBittorrent
@@ -59,7 +59,7 @@ export class StreamingService {
 		this.logger.log(`Torrent added movie=${movie.id} hash=${hash}`);
 
 		// Attendre qu'un fichier soit disponible pour le streaming
-		const filePath = await this.torrentService.waitForPlayableFile(hash, 1 * 1024 * 1024, 10);
+		const filePath = await this.torrentService.waitForPlayableFile(hash, 10);
 		if (!filePath) {
 			throw new HttpException('No video file found in torrent or torrent has no seeders', HttpStatus.NOT_FOUND);
 		}
@@ -125,15 +125,26 @@ export class StreamingService {
 
 			const stream = fs.createReadStream(filePath, { start, end });
 
+			let bytesStreamed = 0;
+			stream.on('data', (chunk) => {
+				bytesStreamed += chunk.length;
+			});
+
 			stream.on('error', (streamErr) => {
-				this.logger.error(`Stream error: ${streamErr.message}`);
+				this.logger.error(`Stream error after ${bytesStreamed} bytes: ${streamErr.message}`);
 				if (!res.headersSent) {
 					res.status(500).send('Stream error');
 				}
 			});
 
 			stream.on('end', () => {
-				this.logger.debug(`Stream completed: ${start}-${end}`);
+				this.logger.log(`Stream completed: ${start}-${end} (sent ${bytesStreamed} bytes)`);
+			});
+
+			res.on('close', () => {
+				if (bytesStreamed < chunkSize) {
+					this.logger.warn(`Client closed connection after receiving ${bytesStreamed}/${chunkSize} bytes`);
+				}
 			});
 
 			stream.pipe(res);
