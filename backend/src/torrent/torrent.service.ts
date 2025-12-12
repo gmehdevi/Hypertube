@@ -493,9 +493,9 @@ export class TorrentService {
   // Used by /v1/movies/:id/stream (waits until the torrent has a playable video file).
   async waitForPlayableFile(
     hash: string,
-    minSizeBytes = 8 * 1024 * 1024,
-    attempts = 15,
+    attempts = 10,
   ): Promise<string | null> {
+    const minSizeBytes = 8 * 1024 * 1024;
     for (let i = 0; i < attempts; i++) {
       const files = await this.getFiles(hash);
       if (!files || files.length === 0) {

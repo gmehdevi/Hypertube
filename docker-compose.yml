@@ -38,7 +38,6 @@ services:
     env_file:
       - .env
 
-      
     environment:
       NODE_ENV: production
       PORT: 3000
@@ -51,12 +50,12 @@ services:
       QBITTORRENT_PORT: 8080
       QBITTORRENT_USERNAME: ${QBITTORRENT_USERNAME:-admin}
       QBITTORRENT_PASSWORD: ${QBITTORRENT_PASSWORD:-adminadmin}
-      MOVIES_PATH: /var/movies
+      MOVIES_PATH: /downloads
     depends_on:
       - db
       - qbittorrent
     volumes:
-      - movies-data:/var/movies
+      - movies-data:/downloads
     ports:
       - "3000:3000"
 
