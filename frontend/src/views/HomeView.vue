@@ -64,16 +64,31 @@ const { request } = useApi();
 const fallbackPoster = (title: string) => `https://placehold.co/400x600?text=${encodeURIComponent(title)}`;
 
 const loadTopMovies = async () => {
-  const res = await request<Paginated<MovieSummary>>('get', '/movies', {
-    params: {
-      page: 1,
-      pageSize: 10,
-      lang: i18n.global.locale.value,
-    },
-  });
-  if (res?.items) {
-    topMovies.value = res.items;
-  }
+  const lang = i18n.global.locale.value;
+
+  const [tmdbRes, archiveRes] = await Promise.all([
+    request<Paginated<MovieSummary>>('get', '/movies', {
+      params: {
+        page: 1,
+        pageSize: 6,
+        lang,
+        source: 'tmdb',
+      },
+    }),
+    request<Paginated<MovieSummary>>('get', '/movies', {
+      params: {
+        page: 1,
+        pageSize: 6,
+        lang,
+        source: 'archive',
+      },
+    }),
+  ]);
+
+  const tmdbItems = tmdbRes?.items ?? [];
+  const archiveItems = archiveRes?.items ?? [];
+  // Providers may return more than requested; clamp to a small curated list
+  topMovies.value = [...tmdbItems, ...archiveItems].slice(0, 12);
 };
 
 onMounted(loadTopMovies);

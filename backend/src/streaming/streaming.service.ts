@@ -34,24 +34,14 @@ export class StreamingService {
 			`seeds=${selectedTorrent.seeds ?? 'n/a'}`,
 		);
 
-		// Si c'est une source HTTP directe (Archive.org ou autre), proxy le stream
-		const url = selectedTorrent.url || selectedTorrent.magnet;
-		const isHttpSource = selectedTorrent.type === 'http' ||
-			(url && (url.startsWith('http://') || url.startsWith('https://')));
+		// Seulement torrent
+		const link = selectedTorrent.magnet || selectedTorrent.url;
+		if (!link) {
+			throw new HttpException('No magnet or torrent URL available', HttpStatus.NOT_FOUND);
+		}
 
-		// Sinon, utiliser le magnet link
-		const magnet = selectedTorrent.magnet || selectedTorrent.url;
-		if (!magnet) {
-			throw new HttpException('No magnet or URL available', HttpStatus.NOT_FOUND);
-		} else
-			if (isHttpSource && url) {
-				console.debug(`Streaming directly from HTTP source: ${url}`);
-				return this.streamFromUrl(url, res, range);
-			}
-
-
-		// Ajouter le torrent à qBittorrent
-		const hash = await this.torrentService.addTorrent(magnet);
+		// Ajouter le fichier torrent ou magnet à qBittorrent 
+		const hash = await this.torrentService.addTorrent(link);
 		if (!hash) {
 			throw new HttpException('Failed to add torrent', HttpStatus.INTERNAL_SERVER_ERROR);
 		}
@@ -321,7 +311,14 @@ export class StreamingService {
 
 	private selectTorrent(movie: Movie) {
 		if (!movie.torrents?.length) return null;
-		const ranked = movie.torrents
+
+		// qbit aime pas http
+		const torrentCandidates = movie.torrents.filter(
+			(t) => t.type !== 'http',
+		);
+		const pool = torrentCandidates.length ? torrentCandidates : movie.torrents;
+
+		const ranked = pool
 			.map((torrent) => ({ torrent, score: this.scoreTorrent(torrent) }))
 			.sort((a, b) => b.score - a.score);
 		return ranked[0]?.torrent ?? null;

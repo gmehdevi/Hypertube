@@ -50,12 +50,12 @@ services:
       QBITTORRENT_PORT: 8080
       QBITTORRENT_USERNAME: ${QBITTORRENT_USERNAME:-admin}
       QBITTORRENT_PASSWORD: ${QBITTORRENT_PASSWORD:-adminadmin}
-      MOVIES_PATH: /downloads
+      MOVIES_PATH: /var/movies
     depends_on:
       - db
       - qbittorrent
     volumes:
-      - movies-data:/downloads
+      - movies-data:/var/movies
     ports:
       - "3000:3000"
 

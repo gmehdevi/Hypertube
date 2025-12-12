@@ -7,7 +7,7 @@ services:
       - .env
     environment:
       POSTGRES_HOST: db
-      MOVIES_PATH: /downloads
+      MOVIES_PATH: /var/movies
       QBITTORRENT_HOST: qbittorrent
       QBITTORRENT_PORT: 8080
 
@@ -22,7 +22,7 @@ services:
     volumes:
       - ./backend:/app/backend
       - ./shared:/app/shared
-      - movies-data:/downloads
+      - movies-data:/var/movies
     ports:
       - "3000:3000"
 
