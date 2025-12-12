@@ -108,11 +108,13 @@ export class MoviesService {
   ) {
     const movie = await this.findOne(id, userId, lang);
 
-    // torrentIndex/userId are used for torrent-session tracking, not by StreamingService
-    void torrentIndex;
-    void userId;
+    // streaming-change: reuse the active torrent hash managed by TorrentSessionService
+    let activeHash: string | null = null;
+    if (userId) {
+      activeHash = this.torrentActivity.getActiveHashForUserAndMovie(userId, movie.id);
+    }
 
-    return this.streamSvc.stream(movie, res, range, lang);
+    return this.streamSvc.stream(movie, res, range, lang, activeHash || undefined);
   }
 
   private async attachStatuses(m: Movie[], uid?: string) {

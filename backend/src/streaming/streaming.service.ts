@@ -16,40 +16,26 @@ export class StreamingService {
 		private readonly subs: SubtitlesService,
 	) { }
 
-	async stream(movie: Movie, res: Response, range?: string, preferredLang?: string) {
-		const torrentVersion = await this.torrentService.ping();
-
+	// petite modifications pour consommer un torrent déjà géré par TorrentSessionService (pas d'ajout ici)
+	async stream(
+		movie: Movie,
+		res: Response,
+		range?: string,
+		preferredLang?: string,
+		torrentHash?: string,
+	) {
 		this.logger.log(
 			`Streaming requested movie=${movie.id} title="${movie.title}" ` +
-			`torrents=${movie.torrents?.length || 0} range=${range || 'full'}`,
+			`torrents=${movie.torrents?.length || 0} range=${range || 'full'} ` +
+			`hash=${torrentHash || 'n/a'}`,
 		);
 
-		const selectedTorrent = this.selectTorrent(movie);
-		if (!selectedTorrent) {
-			throw new HttpException('No torrent available', HttpStatus.NOT_FOUND);
+		if (!torrentHash) {
+			throw new HttpException('No active torrent for this movie', HttpStatus.BAD_REQUEST);
 		}
-
-		this.logger.log(
-			`Selected torrent movie=${movie.id} source=${selectedTorrent.source} ` +
-			`seeds=${selectedTorrent.seeds ?? 'n/a'}`,
-		);
-
-		// Seulement torrent
-		const link = selectedTorrent.magnet || selectedTorrent.url;
-		if (!link) {
-			throw new HttpException('No magnet or torrent URL available', HttpStatus.NOT_FOUND);
-		}
-
-		// Ajouter le fichier torrent ou magnet à qBittorrent 
-		const hash = await this.torrentService.addTorrent(link);
-		if (!hash) {
-			throw new HttpException('Failed to add torrent', HttpStatus.INTERNAL_SERVER_ERROR);
-		}
-
-		this.logger.log(`Torrent added movie=${movie.id} hash=${hash}`);
 
 		// Attendre qu'un fichier soit disponible pour le streaming
-		const filePath = await this.torrentService.waitForPlayableFile(hash, 10);
+		const filePath = await this.torrentService.waitForPlayableFile(torrentHash, 10);
 		if (!filePath) {
 			throw new HttpException('No video file found in torrent or torrent has no seeders', HttpStatus.NOT_FOUND);
 		}
