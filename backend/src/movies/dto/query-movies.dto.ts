@@ -13,7 +13,7 @@ export class QueryMoviesDto {
   @IsNumber()
   @Min(1)
   @Max(50)
-  pageSize?: number = 20;
+  pageSize?: number = 18;
 
   @IsOptional()
   @IsString()

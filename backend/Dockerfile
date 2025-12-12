@@ -16,6 +16,9 @@ FROM node:18-alpine AS runner
 WORKDIR /app/backend
 ENV NODE_ENV=production
 
+# FFmpeg is required at runtime for on-the-fly transcoding of torrent files.
+RUN apk add --no-cache ffmpeg
+
 COPY --from=builder /app/backend/node_modules ./node_modules
 COPY --from=builder /app/backend/dist ./dist
 COPY --from=builder /app/backend/package*.json ./

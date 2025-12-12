@@ -21,15 +21,48 @@ export class UserStatusService {
         userId: user.id,
         movieId: dto.movieId,
       });
+      status.watchTimeSeconds = 0;
+      status.watchCount = 0;
     }
-    status.watched = dto.watched ?? status.watched ?? false;
+
+    const now = new Date();
+
+    const previousProgress = status.progressSeconds ?? 0;
+    const incomingProgress =
+      typeof dto.progressSeconds === 'number' && dto.progressSeconds >= 0
+        ? dto.progressSeconds
+        : undefined;
+
+    if (incomingProgress !== undefined) {
+      if (incomingProgress > previousProgress) {
+        const delta = incomingProgress - previousProgress;
+        const previousWatchTime = status.watchTimeSeconds ?? 0;
+        status.watchTimeSeconds = previousWatchTime + delta;
+      }
+      status.progressSeconds = incomingProgress;
+    }
+
+    const incomingWatched = dto.watched;
+    const wasWatched = status.watched ?? false;
+    const isNowCompleted = incomingWatched === true;
+
+    if (isNowCompleted && !wasWatched) {
+      status.watched = true;
+      if (!status.completedAt) {
+        status.completedAt = now;
+      }
+      const previousCount = status.watchCount ?? 0;
+      status.watchCount = previousCount + 1;
+    } else if (incomingWatched !== undefined) {
+      status.watched = incomingWatched;
+    } else if (status.watched === undefined) {
+      status.watched = false;
+    }
+
     if (dto.favorite !== undefined) {
       status.favorite = dto.favorite;
     }
-    if (dto.progressSeconds !== undefined) {
-      status.progressSeconds = dto.progressSeconds;
-    }
-    status.lastWatchedAt = new Date();
+    status.lastWatchedAt = now;
     return this.statusRepository.save(status);
   }
 

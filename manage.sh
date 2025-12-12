@@ -3,7 +3,6 @@ set -euo pipefail
 
 PROJECT_NAME=${COMPOSE_PROJECT_NAME:-hypertube}
 
-# Pick docker compose flavor (v2 `docker compose` or v1 `docker-compose`)
 if command -v docker-compose >/dev/null 2>&1; then
   COMPOSE_BIN="docker-compose"
 else
@@ -24,7 +23,7 @@ Commands:
   logs [svc]   Tail logs (optional service name)
   restart svc  Restart a specific service
   reset-db     Drop the database volume to start fresh
-  sync-env     Generate backend/.env and frontend/.env from root .env
+  sync         Generate backend/.env and frontend/.env from root .env
 EOF
 }
 
@@ -74,7 +73,7 @@ case "$cmd" in
     ${COMPOSE_BIN} -f docker-compose.yml -f docker-compose.dev.yml down
     docker volume rm -f "$volume"
     ;;
-  sync-env)
+  sync|sync-env)
     ./scripts/sync-env.sh
     ;;
   *)

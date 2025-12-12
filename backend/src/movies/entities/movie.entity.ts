@@ -55,6 +55,7 @@ export class Movie {
   @Column({ type: 'jsonb', nullable: true })
   torrents?: Array<{
     source: string;
+    name?: string;
     quality?: string;
     type?: string;
     magnet?: string;

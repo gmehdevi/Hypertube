@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Query, UseGuards, Res, Headers } from '@nestjs/common';
+import { Controller, Get, Param, Query, UseGuards, Res, Headers, Post, Delete, Body } from '@nestjs/common';
 import { MoviesService } from './movies.service';
 import { QueryMoviesDto } from './dto/query-movies.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
@@ -30,13 +30,59 @@ export class MoviesController {
 
   @UseGuards(JwtAuthGuard)
   @Get(':id/stream')
-  stream(@Param('id') id: string, @Res() res: Response, @Headers('range') range?: string, @CurrentUser() user?: User) {
-    return this.moviesService.stream(id, res, range, user?.preferredLanguage);
+  stream(
+    @Param('id') id: string,
+    @Res() res: Response,
+    @Headers('range') range?: string,
+    @Query('torrentIndex') torrentIndex?: string,
+    @CurrentUser() user?: User,
+  ) {
+    const index =
+      typeof torrentIndex === 'string' && torrentIndex !== ''
+        ? Number.parseInt(torrentIndex, 10)
+        : undefined;
+    return this.moviesService.stream(
+      id,
+      res,
+      range,
+      user?.preferredLanguage,
+      index,
+      user?.id,
+    );
   }
 
   @UseGuards(JwtAuthGuard)
-  @Get(':id/subtitles/:lang')
-  async getSubtitle(@Param('id') id: string, @Param('lang') lang: string, @Res() res: Response) {
-    return this.moviesService.serveSubtitle(id, lang, res);
+  @Get(':id/subtitles')
+  async listSubtitles(
+    @Param('id') id: string,
+    @Query('lang') lang: string,
+  ) {
+    return this.moviesService.listSubtitles(id, lang);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post(':id/torrent-activity')
+  async activateTorrentActivity(
+    @Param('id') id: string,
+    @Body('torrentIndex') torrentIndex: number,
+    @CurrentUser() user: User,
+    @Query('lang') lang?: string,
+  ) {
+    return this.moviesService.activateTorrentActivity(
+      id,
+      user.id,
+      Number(torrentIndex),
+      lang || user.preferredLanguage,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Delete(':id/torrent-activity/:hash')
+  async deactivateTorrentActivity(
+    @Param('id') id: string,
+    @Param('hash') hash: string,
+    @CurrentUser() user: User,
+  ) {
+    return this.moviesService.deactivateTorrentActivity(id, user.id, hash);
   }
 }

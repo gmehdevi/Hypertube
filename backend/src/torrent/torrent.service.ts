@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import axios, { AxiosInstance, AxiosResponse } from 'axios';
+import * as FormData from 'form-data';
 import { ConfigService } from '@nestjs/config';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -11,7 +12,6 @@ export class TorrentService {
   private readonly moviesPath: string;
 
   private cookies: string[] = [];
-  private sid: string | null = null;
 
   constructor(private readonly configService: ConfigService) {
     const host = this.configService.get<string>('QBITTORRENT_HOST', 'localhost');
@@ -26,27 +26,13 @@ export class TorrentService {
   }
 
 
-  private captureCookies(res: AxiosResponse) {
-    const setCookie = (res.headers['set-cookie'] || []) as string[];
-    if (!setCookie.length) return;
-
-    this.cookies = setCookie;
-
-    const sidCookie = setCookie.find((c) => c.startsWith('SID='));
-    if (sidCookie) {
-      this.sid = sidCookie.split(';')[0]; // "SID=....."
-      this.logger.debug(`Captured qBittorrent SID cookie: ${this.sid}`);
-    } else {
-      this.logger.warn(`qBittorrent login returned no SID cookie: ${JSON.stringify(setCookie)}`);
-    }
-  }
-
   private get authHeaders() {
-    return this.sid ? { Cookie: this.sid } : {};
+    return {};
   }
 
 
 
+  // Used by /v1/movies/:id/stream and /v1/movies/:id/torrent-activity (ensures authenticated session).
   private async ensureSession() {
     if (this.cookies.length > 0) return;
 
@@ -77,6 +63,22 @@ export class TorrentService {
       this.api.defaults.headers.Cookie = this.cookies.join('; ');
 
       this.logger.log('Authenticated to qBittorrent Web API');
+
+      // Log qBittorrent's configured save path to help debug path issues.
+      try {
+        const prefs = await this.api.get('/app/preferences', {
+          headers: this.authHeaders,
+        });
+        const savePath =
+          (prefs.data && (prefs.data.save_path || prefs.data['save_path'])) || 'n/a';
+        this.logger.log(
+          `qBittorrent preferences: save_path=${savePath} moviesPath=${this.moviesPath}`,
+        );
+      } catch (prefErr: any) {
+        this.logger.debug(
+          `Failed to read qBittorrent preferences: ${prefErr?.message || String(prefErr)}`,
+        );
+      }
     } catch (err: any) {
       this.logger.error(`qBittorrent login error: ${err?.message || String(err)}`);
       throw err;
@@ -84,6 +86,7 @@ export class TorrentService {
   }
 
 
+  // Used by /v1/movies/:id/stream (logs qBittorrent version).
   async ping(): Promise<string | null> {
     try {
       await this.ensureSession();
@@ -115,53 +118,118 @@ export class TorrentService {
   }
 
 
-  async addTorrent(magnet: string, savePath?: string): Promise<string | null> {
+  // Used by /v1/movies/:id/stream and /v1/movies/:id/torrent-activity (adds or reuses a torrent).
+  async addTorrent(magnetOrUrl: string, savePath?: string): Promise<string | null> {
     await this.ensureSession();
-    this.logger.log(`Adding torrent: ${magnet}`);
+    this.logger.log(`Adding torrent: ${magnetOrUrl}`);
 
-    const payload = new URLSearchParams({
-      urls: magnet,
-      savepath: savePath || this.moviesPath,
-      sequentialDownload: 'true',
-      firstLastPiecePriority: 'true',
-    });
+    const isMagnet = magnetOrUrl.startsWith('magnet:');
 
-    await this.api.post('/torrents/add', payload.toString(), {
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        ...this.authHeaders,
-      },
-    });
-
-    const torrent = await this.findTorrentByMagnet(magnet);
-    if (torrent?.hash) {
-      await this.enableSequentialDownload(torrent.hash);
-      return torrent.hash;
+    let hashFromMagnet: string | null = null;
+    if (isMagnet) {
+      hashFromMagnet = this.extractHashFromMagnet(magnetOrUrl);
+      if (hashFromMagnet) {
+        try {
+          const existing = await this.getTorrentByHash(hashFromMagnet);
+          if (existing) {
+            this.logger.debug(
+              `addTorrent: reusing existing torrent hash=${hashFromMagnet}`,
+            );
+            await this.configureTorrentForStreaming(hashFromMagnet);
+            return hashFromMagnet;
+          }
+        } catch (err: any) {
+          this.logger.debug(
+            `addTorrent: getTorrentByHash failed hash=${hashFromMagnet}: ${
+              err?.message || String(err)
+            }`,
+          );
+        }
+      }
     }
+
+    const category = `hypertube_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+
+    if (isMagnet) {
+      const payload = new URLSearchParams({
+        urls: magnetOrUrl,
+        savepath: savePath || this.moviesPath,
+        sequentialDownload: 'true',
+        firstLastPiecePriority: 'true',
+        category,
+      });
+
+      await this.api.post('/torrents/add', payload.toString(), {
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          ...this.authHeaders,
+        },
+      });
+    } else {
+      try {
+        const fileRes = await axios.get(magnetOrUrl, {
+          responseType: 'arraybuffer',
+        });
+        const form = new FormData();
+        form.append('torrents', fileRes.data, {
+          filename: 'download.torrent',
+          contentType: 'application/x-bittorrent',
+        });
+        form.append('savepath', savePath || this.moviesPath);
+        form.append('sequentialDownload', 'true');
+        form.append('firstLastPiecePriority', 'true');
+        form.append('category', category);
+
+        await this.api.post('/torrents/add', form, {
+          headers: {
+            ...form.getHeaders(),
+            ...this.authHeaders,
+          },
+        });
+      } catch (err: any) {
+        this.logger.error(
+          `Failed to download or upload .torrent from url=${magnetOrUrl}: ${
+            err?.message || String(err)
+          }`,
+        );
+        throw err;
+      }
+    }
+
+    if (isMagnet) {
+      if (!hashFromMagnet) {
+        hashFromMagnet = this.extractHashFromMagnet(magnetOrUrl);
+      }
+      if (hashFromMagnet) {
+        this.logger.debug(`Extracted torrent hash from magnet: ${hashFromMagnet}`);
+        await this.configureTorrentForStreaming(hashFromMagnet);
+        return hashFromMagnet;
+      }
+
+      const byMagnet = await this.findTorrentByMagnet(magnetOrUrl);
+      if (byMagnet?.hash) {
+        await this.resumeTorrent(byMagnet.hash).catch(() => {});
+        await this.configureTorrentForStreaming(byMagnet.hash);
+        return byMagnet.hash;
+      }
+    }
+
+    const byCategory = await this.findTorrentByCategory(category);
+    if (byCategory?.hash) {
+      await this.configureTorrentForStreaming(byCategory.hash);
+      return byCategory.hash;
+    }
+
+    this.logger.warn('addTorrent: unable to determine torrent hash from magnet/url or client info');
     return null;
   }
 
-  async getTorrentFilePath(hash: string): Promise<string | null> {
-    await this.ensureSession();
-    const files = await this.getFiles(hash);
-    if (!files || files.length === 0) return null;
-
-    const videoFiles = files.filter((f: any) =>
-      /\.(mp4|mkv|avi|mov|webm)$/i.test(f.name),
-    );
-    const target = (videoFiles.length > 0 ? videoFiles : files).sort(
-      (a: any, b: any) => b.size - a.size,
-    )[0];
-
-    const fullPath = path.join(this.moviesPath, target.name);
-    return fullPath;
-  }
-
+  // Used by /v1/movies/:id/stream and /v1/movies/:id/torrent-activity (forces sequential download).
   async enableSequentialDownload(hash: string) {
     await this.ensureSession();
     await this.api.post(
-      '/torrents/setSequentialDownload',
-      new URLSearchParams({ hashes: hash, value: 'true' }).toString(),
+      '/torrents/toggleSequentialDownload',
+      new URLSearchParams({ hashes: hash }).toString(),
       {
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
@@ -170,6 +238,234 @@ export class TorrentService {
       },
     );
     return true;
+  }
+
+  // Used by /v1/movies/:id/stream and /v1/movies/:id/torrent-activity (prioritizes first/last pieces).
+  async enableFirstLastPiecePriority(hash: string) {
+    await this.ensureSession();
+    await this.api.post(
+      '/torrents/toggleFirstLastPiecePrio',
+      new URLSearchParams({ hashes: hash }).toString(),
+      {
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          ...this.authHeaders,
+        },
+      },
+    );
+    return true;
+  }
+
+  private async configureTorrentForStreaming(hash: string) {
+    await this.enableSequentialDownload(hash).catch((err) => {
+      this.logger.debug(
+        `configureTorrentForStreaming: toggleSequentialDownload failed hash=${hash} err=${
+          err?.message || String(err)
+        }`,
+      );
+    });
+    await this.enableFirstLastPiecePriority(hash).catch((err) => {
+      this.logger.debug(
+        `configureTorrentForStreaming: toggleFirstLastPiecePrio failed hash=${hash} err=${
+          err?.message || String(err)
+        }`,
+      );
+    });
+    await this.applyAggressiveShareLimits(hash).catch((err) => {
+      this.logger.debug(
+        `configureTorrentForStreaming: setShareLimits failed hash=${hash} err=${
+          err?.message || String(err)
+        }`,
+      );
+    });
+
+    // Best-effort verification: if flags are still off, try toggling again.
+    try {
+      const res = await this.api.get('/torrents/info', {
+        params: { hashes: hash },
+        headers: this.authHeaders,
+      });
+      const t = Array.isArray(res.data) ? res.data[0] : null;
+      if (t) {
+        if (t.seq_dl === false) {
+          await this.enableSequentialDownload(hash).catch(() => {});
+        }
+        if (t.f_l_piece_prio === false) {
+          await this.enableFirstLastPiecePriority(hash).catch(() => {});
+        }
+      }
+    } catch (err: any) {
+      this.logger.debug(
+        `configureTorrentForStreaming: verification failed hash=${hash} err=${
+          err?.message || String(err)
+        }`,
+      );
+    }
+  }
+
+  async applyAggressiveShareLimits(hash: string) {
+    await this.ensureSession();
+    await this.api
+      .post(
+        '/torrents/setShareLimits',
+        new URLSearchParams({
+          hashes: hash,
+          ratioLimit: '0',
+          seedingTimeLimit: '0',
+        }).toString(),
+        {
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            ...this.authHeaders,
+          },
+        },
+      )
+      .catch((err: any) => {
+        this.logger.debug(
+          `applyAggressiveShareLimits: setShareLimits unsupported or failed hash=${hash} err=${
+            err?.message || String(err)
+          }`,
+        );
+      });
+    return true;
+  }
+
+  // Used by /v1/movies/:id/stream and /v1/movies/:id/torrent-activity (pauses torrent).
+  async pauseTorrent(hash: string) {
+    await this.ensureSession();
+    const payload = new URLSearchParams({ hashes: hash }).toString();
+    const headers = {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      ...this.authHeaders,
+    };
+
+    // Newer WebUI API (5.x): stop
+    let res = await this.api.post('/torrents/stop', payload, {
+      headers,
+      validateStatus: () => true,
+    });
+
+    // Fallback for older WebUI API (4.x): pause, command/pause
+    if (res.status === 404 || res.status === 405 || res.status === 400) {
+      this.logger.debug(
+        `pauseTorrent: /torrents/stop unsupported (status=${res.status}), trying /torrents/pause`,
+      );
+      res = await this.api.post('/torrents/pause', payload, {
+        headers,
+        validateStatus: () => true,
+      });
+      if (res.status === 404 || res.status === 405 || res.status === 400) {
+        this.logger.debug(
+          `pauseTorrent: /torrents/pause unsupported (status=${res.status}), trying /command/pause`,
+        );
+        res = await this.api.post('/command/pause', payload, {
+          headers,
+          validateStatus: () => true,
+        });
+      }
+    }
+
+    if (res.status < 200 || res.status >= 300) {
+      this.logger.debug(
+        `pauseTorrent: pause failed hash=${hash} status=${res.status} body=${JSON.stringify(
+          res.data,
+        )}`,
+      );
+      // As a fallback, try to "pause" by setting per‑torrent speed limits to zero.
+      await this.setSpeedLimits(hash, 0, 0).catch(() => {});
+    }
+    return true;
+  }
+
+  // Used by /v1/movies/:id/stream and /v1/movies/:id/torrent-activity (resumes torrent).
+  async resumeTorrent(hash: string) {
+    await this.ensureSession();
+    const payload = new URLSearchParams({ hashes: hash }).toString();
+    const headers = {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      ...this.authHeaders,
+    };
+
+    // Newer WebUI API (5.x): start
+    let res = await this.api.post('/torrents/start', payload, {
+      headers,
+      validateStatus: () => true,
+    });
+
+    // Fallback for older WebUI API (4.x): resume, command/resume
+    if (res.status === 404 || res.status === 405 || res.status === 400) {
+      this.logger.debug(
+        `resumeTorrent: /torrents/start unsupported (status=${res.status}), trying /torrents/resume`,
+      );
+      res = await this.api.post('/torrents/resume', payload, {
+        headers,
+        validateStatus: () => true,
+      });
+      if (res.status === 404 || res.status === 405 || res.status === 400) {
+        this.logger.debug(
+          `resumeTorrent: /torrents/resume unsupported (status=${res.status}), trying /command/resume`,
+        );
+        res = await this.api.post('/command/resume', payload, {
+          headers,
+          validateStatus: () => true,
+        });
+      }
+    }
+
+    if (res.status < 200 || res.status >= 300) {
+      this.logger.debug(
+        `resumeTorrent: resume failed hash=${hash} status=${res.status} body=${JSON.stringify(
+          res.data,
+        )}`,
+      );
+      // As a fallback, remove per‑torrent speed limits (‑1 = no limit).
+      await this.setSpeedLimits(hash, -1, -1).catch(() => {});
+    }
+    return true;
+  }
+
+  private async setSpeedLimits(hash: string, downloadLimit: number, uploadLimit: number) {
+    await this.ensureSession();
+    const headers = {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      ...this.authHeaders,
+    };
+
+    if (typeof downloadLimit === 'number') {
+      const dlPayload = new URLSearchParams({
+        hashes: hash,
+        limit: String(downloadLimit),
+      }).toString();
+      const dlRes = await this.api.post('/torrents/setDownloadLimit', dlPayload, {
+        headers,
+        validateStatus: () => true,
+      });
+      if (dlRes.status < 200 || dlRes.status >= 300) {
+        this.logger.debug(
+          `setSpeedLimits: setDownloadLimit failed hash=${hash} status=${dlRes.status} body=${JSON.stringify(
+            dlRes.data,
+          )}`,
+        );
+      }
+    }
+
+    if (typeof uploadLimit === 'number') {
+      const ulPayload = new URLSearchParams({
+        hashes: hash,
+        limit: String(uploadLimit),
+      }).toString();
+      const ulRes = await this.api.post('/torrents/setUploadLimit', ulPayload, {
+        headers,
+        validateStatus: () => true,
+      });
+      if (ulRes.status < 200 || ulRes.status >= 300) {
+        this.logger.debug(
+          `setSpeedLimits: setUploadLimit failed hash=${hash} status=${ulRes.status} body=${JSON.stringify(
+            ulRes.data,
+          )}`,
+        );
+      }
+    }
   }
 
   private async findTorrentByMagnet(magnet: string): Promise<any | null> {
@@ -194,31 +490,107 @@ export class TorrentService {
     return res.data || [];
   }
 
-  async getFilesByHash(hash: string): Promise<any[]> {
-    return this.getFiles(hash);
-  }
-
+  // Used by /v1/movies/:id/stream (waits until the torrent has a playable video file).
   async waitForPlayableFile(
     hash: string,
-    minSizeBytes = 5 * 1024 * 1024,
+    minSizeBytes = 8 * 1024 * 1024,
     attempts = 15,
   ): Promise<string | null> {
     for (let i = 0; i < attempts; i++) {
-      const filePath = await this.getTorrentFilePath(hash);
-      if (filePath && (await this.existsAndLargeEnough(filePath, minSizeBytes))) {
-        return filePath;
+      const files = await this.getFiles(hash);
+      if (!files || files.length === 0) {
+        this.logger.debug(
+          `waitForPlayableFile: attempt=${i + 1}/${attempts} hash=${hash} no files yet`,
+        );
+      } else {
+        const target = this.selectTargetFile(files);
+        if (!target) {
+          this.logger.debug(
+            `waitForPlayableFile: attempt=${i + 1}/${attempts} hash=${hash} unable to select target`,
+          );
+        } else {
+          const filePath = path.join(this.moviesPath, target.name);
+          const progress =
+            typeof (target as any).progress === 'number' ? (target as any).progress : 0;
+          const downloadedBytes = Math.floor(progress * target.size);
+          let exists = false;
+          try {
+            await fs.promises.access(filePath, fs.constants.R_OK);
+            exists = true;
+          } catch {
+            exists = false;
+          }
+          const ok = exists && downloadedBytes >= minSizeBytes;
+
+          this.logger.debug(
+            `waitForPlayableFile: attempt=${i + 1}/${attempts} hash=${hash} path=${filePath} ` +
+              `exists=${exists} progress=${progress.toFixed(3)} downloaded=${downloadedBytes} ` +
+              `size=${target.size} ok=${ok} minSize=${minSizeBytes}`,
+          );
+
+          if (ok) {
+            this.logger.log(
+              `waitForPlayableFile: playable file ready hash=${hash} path=${filePath}`,
+            );
+            return filePath;
+          }
+        }
       }
       await new Promise((resolve) => setTimeout(resolve, 2000));
     }
+    this.logger.warn(
+      `waitForPlayableFile: timed out after ${attempts} attempts hash=${hash} minSize=${minSizeBytes}`,
+    );
     return null;
   }
 
-  private async existsAndLargeEnough(fullPath: string, minSizeBytes: number) {
+  private selectTargetFile(files: any[]): any | null {
+    if (!files || files.length === 0) return null;
+
+    const videoFiles = files.filter((f: any) =>
+      /\.(mp4|mkv|avi|mov|webm)$/i.test(f.name),
+    );
+    const candidates = videoFiles.length > 0 ? videoFiles : files;
+    const target = candidates.sort((a: any, b: any) => b.size - a.size)[0];
+
+    if (!target) return null;
+
     try {
-      const stat = await fs.promises.stat(fullPath);
-      return stat.size >= minSizeBytes;
+        this.logger.debug(
+          `selectTargetFile: name=${target.name} size=${target.size} progress=${
+            typeof target.progress === 'number' ? target.progress.toFixed(3) : 'n/a'
+          }`,
+        );
     } catch {
-      return false;
+      // ignore logging errors
     }
+
+    return target;
+  }
+
+  private extractHashFromMagnet(magnet: string): string | null {
+    const match = /btih:([0-9A-Fa-f]{40})/i.exec(magnet);
+    if (!match) return null;
+    return match[1].toUpperCase();
+  }
+
+  async getTorrentByHash(hash: string): Promise<any | null> {
+    await this.ensureSession();
+    const res = await this.api.get('/torrents/info', {
+      params: { hashes: hash },
+      headers: this.authHeaders,
+    });
+    const list = Array.isArray(res.data) ? res.data : [];
+    return list[0] || null;
+  }
+
+  private async findTorrentByCategory(category: string): Promise<any | null> {
+    await this.ensureSession();
+    const res = await this.api.get('/torrents/info', {
+      params: { filter: 'all', category },
+      headers: this.authHeaders,
+    });
+    const list = Array.isArray(res.data) ? res.data : [];
+    return list[0] || null;
   }
 }

@@ -21,6 +21,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
 import * as path from 'path';
 import * as fs from 'fs';
+import { UserStatsService } from '../user-status/user-stats.service';
 
 const AVATAR_UPLOAD_DIR = path.join(process.cwd(), 'uploads', 'avatars');
 
@@ -33,7 +34,10 @@ const ensureAvatarDir = async () => {
   version: '1',
 })
 export class UsersController {
-  constructor(private readonly usersService: UsersService) {}
+  constructor(
+    private readonly usersService: UsersService,
+    private readonly userStatsService: UserStatsService,
+  ) {}
 
   @Get()
   findAll() {
@@ -44,6 +48,12 @@ export class UsersController {
   @Get('me')
   me(@CurrentUser() user: User) {
     return this.usersService.sanitize(user);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('me/stats')
+  async meStats(@CurrentUser() user: User) {
+    return this.userStatsService.forUser(user.id);
   }
 
   @Get(':id/public')

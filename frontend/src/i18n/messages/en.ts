@@ -56,6 +56,12 @@ export default {
     updateSuccess: 'Profile updated',
     updateFailed: 'Failed to update profile',
     bioLabel: 'Bio',
+    statsTitle: 'Your watching stats',
+    totalWatchTime: 'Total watch time',
+    completedMovies: 'Completed movies',
+    rewatches: 'Rewatches',
+    topGenres: 'Top genres',
+    recentlyWatched: 'Recently watched',
   },
   library: {
     loadFailed: 'Failed to load movies',

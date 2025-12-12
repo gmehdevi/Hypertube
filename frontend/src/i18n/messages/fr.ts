@@ -56,6 +56,12 @@ export default {
     updateSuccess: 'Profil mis à jour',
     updateFailed: 'Échec de la mise à jour du profil',
     bioLabel: 'Bio',
+    statsTitle: 'Vos statistiques de visionnage',
+    totalWatchTime: 'Temps de visionnage total',
+    completedMovies: 'Films terminés',
+    rewatches: 'Visionnages répétés',
+    topGenres: 'Genres préférés',
+    recentlyWatched: 'Vu récemment',
   },
   library: {
     loadFailed: 'Échec du chargement des films',

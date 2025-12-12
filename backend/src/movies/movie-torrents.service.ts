@@ -1,0 +1,280 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import * as TorrentSearchApi from 'torrent-search-api';
+import type { Torrent } from 'torrent-search-api';
+import { Movie } from './entities/movie.entity';
+import {
+  ArchiveFile,
+  fetchArchiveFiles,
+  searchArchiveDocs,
+  isArchiveMovieId,
+  archiveIdentifierFromId,
+} from './archive.provider';
+
+type TorrentSource = 'archive' | 'torrentsearch';
+type MovieTorrent = NonNullable<Movie['torrents']>[number];
+
+@Injectable()
+export class MovieTorrentsService {
+  private readonly logger = new Logger(MovieTorrentsService.name);
+  private readonly useArchiveCatalog = true;
+  private readonly torrentSources: TorrentSource[];
+  private readonly archiveCollections: string[];
+
+  constructor(private readonly config: ConfigService) {
+    this.torrentSources = ['archive', 'torrentsearch'];
+    this.archiveCollections = this.parseArchiveCollections(
+      this.config.get<string>('INTERNET_ARCHIVE_COLLECTIONS', ''),
+    );
+    if (this.torrentSources.includes('torrentsearch')) {
+      try {
+        TorrentSearchApi.enablePublicProviders();
+        if (!TorrentSearchApi.isProviderActive('Yts')) {
+          TorrentSearchApi.enableProvider('Yts');
+        }
+      } catch (err) {
+        this.logger.warn(
+          `Failed to initialize torrent-search-api providers: ${
+            (err as Error)?.message || err
+          }`,
+        );
+      }
+    }
+  }
+
+  async enrich(movie: Movie): Promise<void> {
+    if (!movie?.title || !this.torrentSources.length) {
+      return;
+    }
+    const aggregated: MovieTorrent[] = Array.isArray(movie.torrents)
+      ? [...movie.torrents]
+      : [];
+    for (const source of this.torrentSources) {
+      if (source === 'archive') {
+        aggregated.push(...(await this.fetchArchiveTorrents(movie)));
+      } else if (source === 'torrentsearch') {
+        aggregated.push(...(await this.fetchTorrentSearchResults(movie)));
+      }
+    }
+    if (!aggregated.length) return;
+    movie.torrents = this.dedupeTorrents(aggregated);
+  }
+
+  private async fetchArchiveTorrents(movie: Movie): Promise<MovieTorrent[]> {
+    if (!this.useArchiveCatalog) return [];
+    const candidates = new Set<string>();
+    const direct = this.getArchiveIdentifier(movie);
+    if (direct) {
+      candidates.add(direct);
+    } else if (movie.title) {
+      const docs = await searchArchiveDocs({
+        query: movie.title,
+        page: 1,
+        rows: 3,
+        collections: this.archiveCollections,
+      });
+      docs.forEach((doc) => candidates.add(doc.identifier));
+    }
+    if (!candidates.size) return [];
+    const torrents: MovieTorrent[] = [];
+    for (const identifier of candidates) {
+      const files = await fetchArchiveFiles(identifier);
+      torrents.push(...this.buildTorrentsFromArchiveFiles(identifier, files));
+    }
+    return torrents;
+  }
+
+  private pickLargestVideo(files: Array<{ name?: string; size?: string }>) {
+    const videoFiles = files.filter((file) =>
+      /\.(mp4|mkv|avi|mov|webm)$/i.test(file.name || ''),
+    );
+    if (!videoFiles.length) {
+      return null;
+    }
+    return videoFiles.sort(
+      (a, b) =>
+        (this.parseArchiveSize(b.size) || 0) - (this.parseArchiveSize(a.size) || 0),
+    )[0];
+  }
+
+  private parseArchiveSize(size?: string) {
+    if (!size) return undefined;
+    const parsed = Number(size);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+
+  private extractQualityLabel(name?: string) {
+    if (!name) return undefined;
+    const match = /(\d{3,4}p)/i.exec(name);
+    if (match) return match[1].toUpperCase();
+    return undefined;
+  }
+
+  private getArchiveIdentifier(movie: Movie): string | null {
+    const direct = movie?.sources?.find(
+      (src) => src?.source === 'internet-archive' && src.id,
+    );
+    if (direct?.id) return String(direct.id);
+    if (isArchiveMovieId(movie?.id)) {
+      return archiveIdentifierFromId(movie.id);
+    }
+    return null;
+  }
+
+  private buildTorrentsFromArchiveFiles(
+    identifier: string,
+    files?: ArchiveFile[] | null,
+  ): MovieTorrent[] {
+    if (!files?.length) return [];
+    const torrents: MovieTorrent[] = [];
+    const baseUrl = `https://archive.org/download/${identifier}/`;
+    const torrentFile = files.find((file) => /\.torrent$/i.test(file.name || ''));
+    const videoFile = this.pickLargestVideo(files);
+    if (torrentFile) {
+      torrents.push({
+        source: 'internet-archive',
+        name: torrentFile.name || identifier,
+        type: 'torrent',
+        quality: this.extractQualityLabel(videoFile?.name || torrentFile.name),
+        url: `${baseUrl}${torrentFile.name}`,
+        sizeBytes: this.parseArchiveSize(torrentFile.size),
+      });
+    }
+    if (videoFile) {
+      torrents.push({
+        source: 'internet-archive',
+        name: videoFile.name || identifier,
+        type: 'http',
+        quality: this.extractQualityLabel(videoFile.name),
+        url: `${baseUrl}${videoFile.name}`,
+        sizeBytes: this.parseArchiveSize(videoFile.size),
+      });
+    }
+    return torrents;
+  }
+
+  private async fetchTorrentSearchResults(movie: Movie): Promise<MovieTorrent[]> {
+    const title = movie.title?.trim();
+    if (!title) return [];
+    try {
+      const queries = new Set<string>();
+      queries.add(title);
+
+      const simplified = title
+        .replace(/[-:]/g, ' ')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      if (simplified && simplified !== title) {
+        queries.add(simplified);
+      }
+
+      const short =
+        simplified.length > 20
+          ? simplified
+              .split(' ')
+              .slice(0, 3)
+              .join(' ')
+          : simplified;
+      if (short && short.length >= 4) {
+        queries.add(short);
+      }
+
+      const collected: MovieTorrent[] = [];
+
+      for (const query of queries) {
+        const results: Torrent[] = await TorrentSearchApi.search(query, 'All', 10);
+        const limited = results.slice(0, 10);
+        const batch: MovieTorrent[] = [];
+        for (const torrent of limited) {
+          const details = torrent as Record<string, any>;
+          let magnet: string | undefined;
+          try {
+            magnet = await TorrentSearchApi.getMagnet(torrent);
+          } catch {
+            magnet = details?.magnet;
+          }
+          const link = magnet || details?.magnet || details?.link;
+          const seeds = Number.isFinite(Number(details?.seeds))
+            ? Number(details.seeds)
+            : undefined;
+          const rawName = String(details?.title || details?.name || '');
+          const name = rawName.toLowerCase();
+
+          const isPlaceholder =
+            (!magnet && (!link || /no\s+results\s+returned/i.test(link))) ||
+            /no\s+results\s+returned/i.test(name);
+
+          if (isPlaceholder) {
+            continue;
+          }
+
+          batch.push({
+            source: details?.provider || 'torrent-search-api',
+            name: rawName || undefined,
+            quality: details?.quality,
+            magnet,
+            url: link,
+            seeds,
+            peers: Number.isFinite(Number(details?.peers))
+              ? Number(details.peers)
+              : undefined,
+            sizeBytes: this.parseSizeString(details?.size),
+            type: 'torrent',
+          });
+        }
+
+        collected.push(...batch);
+
+        const hasSeeded = collected.some(
+          (t) => typeof t.seeds === 'number' && t.seeds > 0,
+        );
+        if (hasSeeded) break;
+      }
+
+      const withSeeds = collected.filter(
+        (t) => typeof t.seeds === 'number' && t.seeds > 0,
+      );
+      return withSeeds.length ? withSeeds : collected;
+    } catch {
+      return [];
+    }
+  }
+
+  private parseSizeString(size?: string) {
+    if (!size) return undefined;
+    const match = /([\d.]+)\s*(KB|MB|GB|TB)/i.exec(size);
+    if (!match) return undefined;
+    const value = parseFloat(match[1]);
+    if (!Number.isFinite(value)) return undefined;
+    const unit = match[2].toUpperCase();
+    const multipliers: Record<string, number> = {
+      KB: 1024,
+      MB: 1024 ** 2,
+      GB: 1024 ** 3,
+      TB: 1024 ** 4,
+    };
+    return Math.round(value * (multipliers[unit] || 1));
+  }
+
+  private dedupeTorrents(items: MovieTorrent[]): MovieTorrent[] {
+    const deduped = new Map<string, MovieTorrent>();
+    items.forEach((torrent) => {
+      const key =
+        torrent.magnet ||
+        torrent.url ||
+        `${torrent.source}:${torrent.quality}:${torrent.sizeBytes}`;
+      if (!deduped.has(key)) {
+        deduped.set(key, torrent);
+      }
+    });
+    return Array.from(deduped.values());
+  }
+
+  private parseArchiveCollections(raw?: string): string[] {
+    if (!raw) return [];
+    return raw
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean);
+  }
+}

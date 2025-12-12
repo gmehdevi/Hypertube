@@ -22,6 +22,15 @@ export class UserMovieStatus {
   @Column({ name: 'progress_seconds', type: 'int', nullable: true })
   progressSeconds?: number | null;
 
+  @Column({ name: 'watch_time_seconds', type: 'int', default: 0 })
+  watchTimeSeconds!: number;
+
+  @Column({ name: 'completed_at', type: 'timestamptz', nullable: true })
+  completedAt?: Date | null;
+
+  @Column({ name: 'watch_count', type: 'int', default: 0 })
+  watchCount!: number;
+
   @Column({ name: 'last_watched_at', type: 'timestamptz', nullable: true })
   lastWatchedAt?: Date | null;
 }

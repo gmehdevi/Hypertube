@@ -5,20 +5,22 @@
         <v-responsive aspect-ratio="16/9">
           <video
             v-if="streamUrl"
+            :key="streamUrl"
             ref="videoEl"
             controls
             class="w-100 h-100"
             @ended="markWatched"
             @timeupdate="onProgress"
+            @loadedmetadata="onVideoReady"
           >
             <source :src="streamUrl" type="video/mp4" />
             <track
-              v-for="lang in movie?.subtitleLanguages || []"
-              :key="lang"
+              v-if="activeSubtitleTrack"
+              :key="activeSubtitleTrack.id"
               kind="subtitles"
-              :src="`${subtitleBase}/${lang}`"
-              :label="lang.toUpperCase()"
-              :srclang="lang"
+              :src="subtitleUrlForTrack(activeSubtitleTrack.id)"
+              :label="activeSubtitleTrack.label || activeSubtitleTrack.lang.toUpperCase()"
+              :srclang="activeSubtitleTrack.lang"
             />
             Your browser does not support the video tag.
           </video>
@@ -26,7 +28,7 @@
             <span class="text-medium-emphasis">{{ t('movie.loadingStream') }}</span>
           </v-sheet>
         </v-responsive>
-        <v-card-text>
+        <v-card-text class="pb-0">
           <div class="d-flex justify-space-between align-center">
             <div>
               <h1 class="text-h5 mb-1">{{ movie?.title }}</h1>
@@ -65,6 +67,36 @@
               {{ t('movie.watched') }}
             </v-chip>
           </div>
+          <div class="mt-3 d-flex flex-column ga-2">
+            <div v-if="subtitleTracks.length">
+              <div class="text-caption text-medium-emphasis mb-1">
+                {{ t('movie.subtitlesLabel') }}
+              </div>
+              <v-select
+                v-model="selectedSubtitleId"
+                :items="subtitleOptions"
+                item-title="label"
+                item-value="value"
+                label="Subtitle track"
+                density="comfortable"
+                hide-details
+              />
+            </div>
+            <div v-if="torrentOptions.length > 1">
+              <div class="text-caption text-medium-emphasis mb-1">
+                Torrent source
+              </div>
+              <v-select
+                v-model="selectedTorrentIndex"
+                :items="torrentOptions"
+                item-title="label"
+                item-value="index"
+                label="Torrent source"
+                density="comfortable"
+                hide-details
+              />
+            </div>
+          </div>
         </v-card-text>
       </v-card>
       <v-skeleton-loader
@@ -85,25 +117,6 @@
             {{ movie?.synopsis || t('movie.noSynopsis') }}
           </div>
 
-          <div>
-            <div class="text-caption text-medium-emphasis mb-2">
-              {{ t('movie.subtitlesLabel') }}
-            </div>
-            <div class="d-flex flex-wrap ga-2">
-              <v-chip
-                v-for="lang in movie?.subtitleLanguages || []"
-                :key="lang"
-                size="small"
-                variant="outlined"
-                color="primary"
-              >
-                {{ lang.toUpperCase() }}
-              </v-chip>
-              <span v-if="!movie?.subtitleLanguages?.length" class="text-medium-emphasis text-caption">
-                {{ t('movie.subtitlesNone') }}
-              </span>
-            </div>
-          </div>
           <div class="mt-4 d-flex justify-space-between align-center">
             <div v-if="hasCastOrCrew">
               <div class="text-subtitle-2 font-weight-medium mb-1">
@@ -212,11 +225,11 @@
 
 
 <script setup lang="ts">
-import { onMounted, ref, computed } from 'vue';
+import { onMounted, onUnmounted, ref, computed, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute } from 'vue-router';
 import { useApi } from '../composables/useApi';
-import type { CommentDTO, MovieDetail, UserMovieStatus, LanguageCode } from '@hypertube/shared/types';
+import type { CommentDTO, MovieDetail, UserMovieStatus, LanguageCode, SubtitleTrack } from '@hypertube/shared/types';
 import { i18n } from '../i18n';
 
 const route = useRoute();
@@ -225,6 +238,9 @@ const newComment = ref('');
 const comments = ref<CommentDTO[]>([]);
 const commentError = ref<string | null>(null);
 const streamUrl = ref<string | null>(null);
+const selectedTorrentIndex = ref<number | null>(null);
+const selectedSubtitleLang = ref<string | null>(null);
+const selectedSubtitleId = ref<string | null>(null);
 const videoEl = ref<HTMLVideoElement | null>(null);
 const lastProgressUpdate = ref(0);
 const movieLoading = ref(false);
@@ -244,9 +260,85 @@ const tokenQuery = computed(() =>
 const streamBase = computed(
   () => `${api.defaults.baseURL}/movies/${movieId}/stream`
 );
-const subtitleBase = computed(
-  () => `${api.defaults.baseURL}/movies/${movieId}/subtitles`
+const subtitlesListEndpoint = computed(
+  () => `/movies/${movieId}/subtitles`,
 );
+const subtitlesFileBase = computed(
+  () => `${api.defaults.baseURL}/subtitles`,
+);
+
+const subtitleTracks = ref<SubtitleTrack[]>([]);
+
+const subtitleUrlForTrack = (trackId: string) =>
+  `${subtitlesFileBase.value}/${encodeURIComponent(trackId)}${tokenQuery.value}`;
+
+const activeSubtitleTrack = computed(() =>
+  subtitleTracks.value.find((t) => t.id === selectedSubtitleId.value) || null,
+);
+
+const subtitleOptions = computed(() => {
+  return subtitleTracks.value.map((track) => ({
+    value: track.id,
+    label: track.label || track.lang.toUpperCase(),
+  }));
+});
+
+const torrentOptions = computed(() => {
+  const list = movie.value?.torrents || [];
+  const withIndex = list.map((torrent, index) => ({
+    ...torrent,
+    index,
+    label:
+      torrent.source === 'internet-archive'
+        ? `${torrent.name || torrent.quality || 'Unknown'} — ${torrent.source}`
+        : `${torrent.name || torrent.quality || 'Unknown'} — ${torrent.source} (${
+            typeof torrent.seeds === 'number' ? torrent.seeds : 0
+          } seeds)`,
+  }));
+  withIndex.sort((a, b) => {
+    const sa = typeof a.seeds === 'number' ? a.seeds : 0;
+    const sb = typeof b.seeds === 'number' ? b.seeds : 0;
+    return sb - sa;
+  });
+  return withIndex.slice(0, 10);
+});
+
+const activeTorrentHash = ref<string | null>(null);
+
+const buildStreamUrl = () => {
+  if (!authToken.value) return null;
+  const params = new URLSearchParams({ token: authToken.value });
+  if (selectedTorrentIndex.value != null) {
+    params.set('torrentIndex', String(selectedTorrentIndex.value));
+  }
+  return `${streamBase.value}?${params.toString()}`;
+};
+
+const startTorrentActivity = async () => {
+  if (!authToken.value) return;
+  if (selectedTorrentIndex.value == null) return;
+  const idx = selectedTorrentIndex.value;
+  const res = await request<{ hash: string }>(
+    'post',
+    `/movies/${movieId}/torrent-activity`,
+    {
+      data: { torrentIndex: idx },
+      params: { lang: i18n.global.locale.value },
+    },
+  );
+  activeTorrentHash.value = res?.hash || null;
+};
+
+const stopTorrentActivity = async () => {
+  if (!authToken.value) return;
+  if (!activeTorrentHash.value) return;
+  const hash = activeTorrentHash.value;
+  activeTorrentHash.value = null;
+  await request(
+    'delete',
+    `/movies/${movieId}/torrent-activity/${encodeURIComponent(hash)}`,
+  );
+};
 const movieMetaParts = computed(() => {
   const parts: string[] = [];
   if (movie.value?.year) {
@@ -313,15 +405,14 @@ const loadComments = async () => {
 };
 
 const refreshSubtitlesOnce = async () => {
-  const refreshed = await request<MovieDetail>('get', `/movies/${movieId}`, {
+  const tracks = await request<SubtitleTrack[]>('get', subtitlesListEndpoint.value, {
     params: { lang: i18n.global.locale.value },
   });
-  if (refreshed && movie.value) {
-    movie.value = {
-      ...movie.value,
-      ...refreshed,
-      subtitleLanguages: refreshed.subtitleLanguages || [],
-    };
+  subtitleTracks.value = tracks || [];
+  if (!selectedSubtitleId.value && subtitleTracks.value.length > 0) {
+    const first = subtitleTracks.value[0];
+    selectedSubtitleId.value = first.id;
+    selectedSubtitleLang.value = first.lang;
   }
 };
 
@@ -334,13 +425,25 @@ const loadMovie = async () => {
   if (data) {
     movie.value = data;
 
-    streamUrl.value = `${streamBase.value}${tokenQuery.value}`;
-
-    if (!data.subtitleLanguages || data.subtitleLanguages.length === 0) {
-      setTimeout(() => {
-        refreshSubtitlesOnce().catch(() => {});
-      }, 5000);
+    // Default to the best torrent source when present (highest seeds).
+    if (data.torrents && data.torrents.length > 0) {
+      let bestIndex = 0;
+      let bestSeeds = -1;
+      data.torrents.forEach((t, idx) => {
+        const seeds = typeof t.seeds === 'number' ? t.seeds : 0;
+        if (seeds > bestSeeds) {
+          bestSeeds = seeds;
+          bestIndex = idx;
+        }
+      });
+      selectedTorrentIndex.value = bestIndex;
+    } else {
+      selectedTorrentIndex.value = null;
     }
+    selectedSubtitleLang.value = null;
+    selectedSubtitleId.value = null;
+
+    refreshSubtitlesOnce().catch(() => {});
   }
   movieLoading.value = false;
 };
@@ -348,6 +451,18 @@ const loadMovie = async () => {
 const applyStatusUpdate = (status: UserMovieStatus | null) => {
   if (status && movie.value) {
     movie.value = { ...movie.value, userStatus: status };
+  }
+};
+
+const stopVideoPlayback = () => {
+  const el = videoEl.value;
+  if (!el) return;
+  try {
+    el.pause();
+    el.removeAttribute('src');
+    el.load();
+  } catch {
+    // ignore player cleanup errors
   }
 };
 
@@ -381,8 +496,77 @@ const onProgress = async (event: Event) => {
   applyStatusUpdate(status);
 };
 
+watch(
+  selectedTorrentIndex,
+  async (newIndex) => {
+    stopVideoPlayback();
+    streamUrl.value = null;
+
+    // No torrent selected: just stop any active torrent activity.
+    if (newIndex == null) {
+      try {
+        await stopTorrentActivity();
+      } catch {
+        // ignore activity cleanup errors
+      }
+      return;
+    }
+
+    try {
+      await stopTorrentActivity();
+    } catch {
+      // ignore activity cleanup errors
+    }
+
+    try {
+      await startTorrentActivity();
+    } catch {
+      // ignore activation errors; streaming may still work via backend fallback
+    }
+
+    streamUrl.value = buildStreamUrl();
+  },
+);
+
+const applySelectedSubtitle = () => {
+  const el = videoEl.value;
+  if (!el) return;
+  const target = selectedSubtitleLang.value?.toLowerCase();
+  for (let i = 0; i < el.textTracks.length; i++) {
+    const track = el.textTracks[i];
+    const code = (track.language || '').toLowerCase();
+    track.mode = target && code === target ? 'showing' : 'disabled';
+  }
+};
+
+const onVideoReady = () => {
+  applySelectedSubtitle();
+};
+
+watch(selectedSubtitleId, () => {
+  if (!selectedSubtitleId.value) {
+    selectedSubtitleLang.value = null;
+    applySelectedSubtitle();
+    return;
+  }
+  const track = subtitleTracks.value.find((t) => t.id === selectedSubtitleId.value);
+  selectedSubtitleLang.value = track?.lang || null;
+  applySelectedSubtitle();
+});
+
 onMounted(() => {
   loadMovie();
   loadComments();
+  const beforeUnload = () => {
+    stopVideoPlayback();
+    // Best-effort attempt; network may be cut early.
+    stopTorrentActivity().catch(() => {});
+  };
+  window.addEventListener('beforeunload', beforeUnload);
+  onUnmounted(() => {
+    stopVideoPlayback();
+    window.removeEventListener('beforeunload', beforeUnload);
+    stopTorrentActivity().catch(() => {});
+  });
 });
 </script>

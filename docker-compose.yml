@@ -21,9 +21,10 @@ services:
       QBT_EULA: accept
       QBITTORRENT_USERNAME: ${QBITTORRENT_USERNAME:-admin}
       QBITTORRENT_PASSWORD: ${QBITTORRENT_PASSWORD:-adminadmin}
+      MOVIES_PATH: ${MOVIES_PATH:-/var/movies}
     volumes:
       - qbittorrent-config:/config
-      - movies-data:/downloads
+      - movies-data:/var/movies
       - ./scripts/qbittorrent-webui-init.sh:/custom-cont-init.d/10-configure-webui.sh:ro
     ports:
       - "8080:8080"

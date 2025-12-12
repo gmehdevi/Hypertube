@@ -1,5 +1,4 @@
 import { Controller, Get, Query } from '@nestjs/common';
-import { CommentsService } from '../comments/comments.service';
 import { UserStatusService } from '../user-status/user-status.service';
 import { MoviesService } from '../movies/movies.service';
 
@@ -9,7 +8,6 @@ import { MoviesService } from '../movies/movies.service';
 })
 export class ActivityController {
   constructor(
-    private readonly commentsService: CommentsService,
     private readonly statusService: UserStatusService,
     private readonly moviesService: MoviesService,
   ) {}
@@ -49,4 +47,3 @@ export class ActivityController {
     return items;
   }
 }
-

@@ -262,6 +262,12 @@ watch(provider, () => {
   if (provider.value === 'archive') {
     minRating.value = 0;
   }
+  // When switching providers, reload immediately to avoid stale results.
+  if (reloadTimeout !== null) {
+    clearTimeout(reloadTimeout);
+    reloadTimeout = null;
+  }
+  reload();
 });
 
 onMounted(() => {

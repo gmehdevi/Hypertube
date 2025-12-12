@@ -4,6 +4,7 @@ import axios from 'axios';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Movie } from '../movies/entities/movie.entity';
+import type { SubtitleTrack } from '@hypertube/shared/types';
 import {
   ArchiveFile,
   archiveIdentifierFromId,
@@ -26,52 +27,146 @@ export class SubtitlesService {
     this.password = this.config.get<string>('OPEN_SUBTITLES_PASSWORD');
   }
 
-  async prefetch(movie: Movie, preferredLang?: string, fileName?: string): Promise<void> {
-    await this.prefetchForMovie(movie, preferredLang, fileName);
+  private encodeTrackId(
+    source: 'internet-archive' | 'opensubtitles',
+    payload: { movieId: string; lang: string; detail?: string | null; extra?: any },
+  ): string {
+    const data = {
+      s: source,
+      m: payload.movieId,
+      l: payload.lang,
+      d: payload.detail || null,
+      e: payload.extra ?? null,
+    };
+    const json = JSON.stringify(data);
+    const base = Buffer.from(json, 'utf8').toString('base64url');
+    return base;
   }
 
-  async prefetchForMovie(
-    movie: Movie,
-    preferredLang?: string,
-    fileName?: string,
-  ): Promise<string[]> {
+  decodeTrackId(trackId: string): {
+    source: 'internet-archive' | 'opensubtitles';
+    movieId: string;
+    lang: string;
+    detail: string | null;
+    extra: any;
+  } | null {
+    try {
+      const json = Buffer.from(trackId, 'base64url').toString('utf8');
+      const obj = JSON.parse(json);
+      if (!obj || typeof obj !== 'object') return null;
+      const source = obj.s;
+      if (source !== 'internet-archive' && source !== 'opensubtitles') {
+        return null;
+      }
+      return {
+        source,
+        movieId: String(obj.m ?? ''),
+        lang: String(obj.l ?? '').toLowerCase() || 'en',
+        detail: obj.d ?? null,
+        extra: obj.e ?? null,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async listTracksForMovie(movie: Movie, preferredLang?: string): Promise<SubtitleTrack[]> {
     const langs = this.buildPreferredLangs(preferredLang);
-    this.logger.log(
-      `Prefetch subtitles for ${movie.id}: [${langs.join(', ')}] (pref=${preferredLang || 'n/a'})`,
-    );
-    const success: string[] = [];
+    const tracks: SubtitleTrack[] = [];
+
     for (const lang of langs) {
+      const langCode = lang.toLowerCase();
+
+      const archiveTracks = await this.listArchiveTracks(movie, langCode);
+      archiveTracks.forEach((t) => tracks.push(t));
+
+      const osTracks = await this.listOpenSubtitlesTracks(movie, langCode);
+      osTracks.forEach((t) => tracks.push(t));
+    }
+
+    const unique = new Map<string, SubtitleTrack>();
+    tracks.forEach((track) => {
+      if (!unique.has(track.id)) {
+        unique.set(track.id, track);
+      }
+    });
+
+    return Array.from(unique.values());
+  }
+
+  async getTrackFile(movie: Movie, trackId: string): Promise<string | null> {
+    const decoded = this.decodeTrackId(trackId);
+    if (!decoded) return null;
+    const lang = decoded.lang;
+
+    if (decoded.source === 'internet-archive') {
+      const extra = decoded.extra || {};
+      const identifier = extra.identifier as string | undefined;
+      const name = extra.name as string | undefined;
+      if (!identifier || !name) return null;
+
+      const baseName = path.basename(name, path.extname(name));
+      const targetPath = path.join(this.moviesPath, `${baseName}.${lang}.vtt`);
+
+      await fs.promises.mkdir(path.dirname(targetPath), { recursive: true }).catch(() => {});
+      if (await this.exists(targetPath)) {
+        return targetPath;
+      }
+
+      const url = `https://archive.org/download/${identifier}/${name}`;
       try {
-        const file = await this.ensureSubtitleForFile(movie, lang, fileName);
-        if (file) {
-          success.push(lang.toLowerCase());
-        }
-      } catch (err) {
-        this.logger.debug(
-          `Prefetch subtitle failed for movie=${movie.id} lang=${lang}: ${err}`,
-        );
+        const res = await axios.get(url, { responseType: 'text' });
+        const ext = path.extname(name).toLowerCase();
+        const vtt = ext === '.srt' ? this.srtToVtt(res.data) : res.data;
+        await fs.promises.writeFile(targetPath, vtt, 'utf8');
+        return targetPath;
+      } catch {
+        return null;
       }
     }
-    (movie as any).subtitleLanguages = success;
-    return success;
-  }
 
-  async getBestSubtitleForFile(
-    movie: Movie,
-    fileName: string,
-    preferredLang?: string,
-  ): Promise<string | null> {
-    const langs = this.buildPreferredLangs(preferredLang);
-    for (const lang of langs) {
-      const file = await this.ensureSubtitleForFile(movie, lang, fileName);
-      if (file) return file;
+    if (decoded.source === 'opensubtitles') {
+      const extra = decoded.extra || {};
+      const fileId = extra.fileId as number | undefined;
+      if (!fileId || !this.apiKey) return null;
+
+      const targetPath = path.join(
+        this.moviesPath,
+        `${movie.id}.${lang}.${fileId}.vtt`,
+      );
+
+      await fs.promises.mkdir(path.dirname(targetPath), { recursive: true }).catch(() => {});
+      if (await this.exists(targetPath)) {
+        return targetPath;
+      }
+
+      try {
+        const download = await axios.post(
+          'https://api.opensubtitles.com/api/v1/download',
+          { file_id: fileId },
+          {
+            headers: {
+              'Api-Key': this.apiKey,
+              'User-Agent': `Hypertube backend`,
+              Accept: 'application/json',
+              'Content-Type': 'application/json',
+            },
+          },
+        );
+
+        const link = download.data?.link;
+        if (!link) return null;
+
+        const fileRes = await axios.get(link, { responseType: 'text' });
+        const vtt = this.srtToVtt(fileRes.data);
+        await fs.promises.writeFile(targetPath, vtt, 'utf8');
+        return targetPath;
+      } catch {
+        return null;
+      }
     }
+
     return null;
-  }
-
-
-  async getSubtitleFile(movie: Movie, lang: string): Promise<string | null> {
-    return this.ensureSubtitleForFile(movie, lang);
   }
 
   private buildPreferredLangs(preferred?: string): string[] {
@@ -83,238 +178,6 @@ export class SubtitlesService {
     }
     codes.add('en');
     return Array.from(codes);
-  }
-
-  private async ensureSubtitleForFile(
-    movie: Movie,
-    lang: string,
-    fileName?: string,
-  ): Promise<string | null> {
-    const langCode = lang.toLowerCase();
-    const baseName =
-      fileName
-        ? path.basename(fileName, path.extname(fileName))
-        : movie.id.toString();
-    const targetPath = path.join(this.moviesPath, `${baseName}.${langCode}.vtt`);
-
-    await fs.promises.mkdir(path.dirname(targetPath), { recursive: true }).catch(() => {});
-    if (await this.exists(targetPath)) return targetPath;
-
-    this.logger.log(
-      `ensureSubtitleForFile: movie=${movie.id} lang=${langCode} baseName=${baseName}`,
-    );
-
-    const downloadedFromArchive = await this.fetchFromInternetArchive(
-      movie,
-      langCode,
-      targetPath,
-    );
-    if (downloadedFromArchive) {
-      this.logger.log(
-        `ensureSubtitleForFile: found subtitles from Internet Archive for movie=${movie.id} lang=${langCode}`,
-      );
-      return downloadedFromArchive;
-    }
-
-    const downloaded = await this.fetchFromOpenSubtitles(movie, langCode, targetPath);
-    if (!downloaded) {
-      this.logger.warn(
-        `Subtitle download failed for movie=${movie.id} lang=${langCode}`,
-      );
-      return null;
-    }
-    return downloaded;
-  }
-
-  private async fetchFromOpenSubtitles(
-    movie: Movie,
-    lang: string,
-    targetPath: string,
-  ): Promise<string | null> {
-    if (!this.apiKey) {
-      this.logger.log(
-        `fetchFromOpenSubtitles: skipped for movie=${movie.id} lang=${lang} (no API key)`,
-      );
-      return null;
-    }
-    const language = lang.toLowerCase();
-    try {
-      const headers = {
-        'Api-Key': this.apiKey,
-        'User-Agent': 'Hypertube backend',
-        Accept: 'application/json',
-      } as const;
-
-      const pickFileId = (data: any): number | null => {
-        const sub = data?.data?.[0];
-        const fileId = sub?.attributes?.files?.[0]?.file_id;
-        return fileId || null;
-      };
-
-      let fileId: number | null = null;
-
-      if (movie.imdbId) {
-        const imdbNumeric = movie.imdbId.replace(/^tt/i, '').replace(/^0+/, '');
-        const imdbIdNum = Number(imdbNumeric);
-        if (imdbNumeric && Number.isFinite(imdbIdNum)) {
-          this.logger.log(
-            `fetchFromOpenSubtitles: trying imdb_id=${imdbIdNum} movie=${movie.id} lang=${language}`,
-          );
-          const byImdb = await axios.get('https://api.opensubtitles.com/api/v1/subtitles', {
-            headers,
-            params: {
-              imdb_id: imdbIdNum,
-              languages: language,
-              order_by: 'download_count',
-              order_direction: 'desc',
-              page: 1,
-              type: 'movie',
-            },
-          });
-          fileId = pickFileId(byImdb.data);
-        }
-      }
-
-      if (!fileId && movie.title) {
-        const baseTitle = movie.title;
-        const candidates = new Set<string>();
-        candidates.add(baseTitle);
-        const originalTitle = (movie as any).originalTitle as string | undefined;
-        if (originalTitle && originalTitle !== baseTitle) {
-          candidates.add(originalTitle);
-        }
-
-        for (const raw of candidates) {
-          const query = raw.toLowerCase().trim();
-          if (!query) continue;
-          this.logger.log(
-            `fetchFromOpenSubtitles: trying title query="${query}" movie=${movie.id} lang=${language}`,
-          );
-          const params: any = {
-            query,
-            languages: language,
-            order_by: 'download_count',
-            order_direction: 'desc',
-            page: 1,
-            type: 'movie',
-          };
-          if (movie.year && Number.isFinite(movie.year)) {
-            params.year = movie.year;
-          }
-          const byTitle = await axios.get('https://api.opensubtitles.com/api/v1/subtitles', {
-            headers,
-            params,
-          });
-          fileId = pickFileId(byTitle.data);
-          if (fileId) break;
-        }
-      }
-
-      if (!fileId) {
-        this.logger.log(
-          `fetchFromOpenSubtitles: no matching subtitles found for movie=${movie.id} lang=${language}`,
-        );
-      }
-
-      if (!fileId) return null;
-
-      const download = await axios.post(
-        'https://api.opensubtitles.com/api/v1/download',
-        { file_id: fileId },
-        {
-          headers: {
-            'Api-Key': this.apiKey,
-            'User-Agent': `Hypertube backend`,
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
-          },
-        },
-      );
-
-      const link = download.data?.link;
-      if (!link) return null;
-
-      const fileRes = await axios.get(link, { responseType: 'text' });
-      const vtt = this.srtToVtt(fileRes.data);
-      await fs.promises.writeFile(targetPath, vtt, 'utf8');
-
-      return targetPath;
-    } catch (err) {
-      this.logger.warn(
-        `Subtitle download failed for movie=${movie.id} lang=${lang}: ${err}`,
-      );
-      return null;
-    }
-  }
-
-  private async fetchFromInternetArchive(
-    movie: Movie,
-    lang: string,
-    targetPath: string,
-  ): Promise<string | null> {
-    const source = movie.sources?.find((s) => s.source === 'internet-archive' && s.id);
-    const identifier = source?.id
-      ? String(source.id)
-      : isArchiveMovieId(movie.id)
-      ? archiveIdentifierFromId(movie.id)
-      : null;
-    if (!identifier) return null;
-
-    this.logger.log(
-      `fetchFromInternetArchive: movie=${movie.id} lang=${lang} identifier=${identifier}`,
-    );
-
-    let files: ArchiveFile[] | null = null;
-    try {
-      files = await fetchArchiveFiles(identifier);
-    } catch (err) {
-      this.logger.log(
-        `fetchFromInternetArchive: failed to list files for ${identifier}: ${err}`,
-      );
-      return null;
-    }
-    if (!files?.length) return null;
-
-    const langCode = lang.toLowerCase();
-    const subtitleFiles = files.filter((file) =>
-      /\.(srt|vtt)$/i.test(file.name || ''),
-    );
-    this.logger.log(
-      `fetchFromInternetArchive: movie=${movie.id} identifier=${identifier} subtitleCandidates=${subtitleFiles.length}`,
-    );
-    if (!subtitleFiles.length) return null;
-
-    const best = this.pickBestSubtitleFile(subtitleFiles, langCode);
-    if (!best?.name) return null;
-
-    const url = `https://archive.org/download/${identifier}/${best.name}`;
-    try {
-      const res = await axios.get(url, { responseType: 'text' });
-      const ext = path.extname(best.name).toLowerCase();
-      const vtt = ext === '.srt' ? this.srtToVtt(res.data) : res.data;
-      await fs.promises.writeFile(targetPath, vtt, 'utf8');
-      return targetPath;
-    } catch (err) {
-      this.logger.debug(
-        `fetchFromInternetArchive: failed to download subtitle ${best.name} for ${identifier}: ${err}`,
-      );
-      return null;
-    }
-  }
-
-  private pickBestSubtitleFile(files: ArchiveFile[], langCode: string): ArchiveFile | null {
-    const normalized = langCode.split('-')[0];
-    const exact = files.find((file) => {
-      const name = (file.name || '').toLowerCase();
-      return (
-        name.includes(`.${normalized}.`) ||
-        name.includes(`_${normalized}.`) ||
-        name.endsWith(`.${normalized}.srt`) ||
-        name.endsWith(`.${normalized}.vtt`)
-      );
-    });
-    if (exact) return exact;
-    return files[0] ?? null;
   }
 
   private srtToVtt(content: string): string {
@@ -331,6 +194,158 @@ export class SubtitlesService {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  private async listArchiveTracks(
+    movie: Movie,
+    langCode: string,
+  ): Promise<SubtitleTrack[]> {
+    const source = movie.sources?.find((s) => s.source === 'internet-archive' && s.id);
+    const identifier = source?.id
+      ? String(source.id)
+      : isArchiveMovieId(movie.id)
+      ? archiveIdentifierFromId(movie.id)
+      : null;
+    if (!identifier) return [];
+
+    let files: ArchiveFile[] | null = null;
+    try {
+      files = await fetchArchiveFiles(identifier);
+    } catch {
+      return [];
+    }
+    if (!files?.length) return [];
+
+    const normalized = langCode.split('-')[0];
+    const subtitleFiles = files.filter((file) =>
+      /\.(srt|vtt)$/i.test(file.name || ''),
+    );
+    if (!subtitleFiles.length) return [];
+
+    const tracks: SubtitleTrack[] = [];
+    subtitleFiles.forEach((file) => {
+      const name = file.name || '';
+      const lowered = name.toLowerCase();
+      const matchesLang =
+        lowered.includes(`.${normalized}.`) ||
+        lowered.includes(`_${normalized}.`) ||
+        lowered.endsWith(`.${normalized}.srt`) ||
+        lowered.endsWith(`.${normalized}.vtt`);
+      if (!matchesLang) return;
+
+      const id = this.encodeTrackId('internet-archive', {
+        movieId: movie.id,
+        lang: langCode,
+        detail: name,
+        extra: { identifier, name },
+      });
+
+      const labelBase =
+        langCode === 'en'
+          ? 'English'
+          : langCode === 'fr'
+          ? 'Français'
+          : langCode.toUpperCase();
+
+      const trimmed =
+        name.length > 80 ? `${name.slice(0, 77)}…` : name;
+
+      tracks.push({
+        id,
+        lang: langCode as any,
+        source: 'internet-archive',
+        label: `${labelBase} (Internet Archive – ${trimmed})`,
+      });
+    });
+
+    return tracks;
+  }
+
+  private async listOpenSubtitlesTracks(
+    movie: Movie,
+    langCode: string,
+  ): Promise<SubtitleTrack[]> {
+    if (!this.apiKey) return [];
+    if (!movie.imdbId || !movie.year || !Number.isFinite(movie.year)) return [];
+
+    const imdbNumeric = movie.imdbId.replace(/^tt/i, '').replace(/^0+/, '');
+    const imdbIdNum = Number(imdbNumeric);
+    if (!imdbNumeric || !Number.isFinite(imdbIdNum)) return [];
+
+    const language = langCode.toLowerCase();
+    const headers = {
+      'Api-Key': this.apiKey,
+      'User-Agent': 'Hypertube backend',
+      Accept: 'application/json',
+    } as const;
+
+    try {
+      const res = await axios.get('https://api.opensubtitles.com/api/v1/subtitles', {
+        headers,
+        params: {
+          imdb_id: imdbIdNum,
+          year: movie.year,
+          languages: language,
+          order_by: 'download_count',
+          order_direction: 'desc',
+          type: 'movie',
+          page: 1,
+        },
+      });
+
+      const data = res.data?.data;
+      if (!Array.isArray(data) || !data.length) return [];
+
+      const tracks: SubtitleTrack[] = [];
+      const maxEntries = 5;
+
+      for (const sub of data.slice(0, maxEntries)) {
+        const attrs = sub?.attributes || {};
+        const files = Array.isArray(attrs.files) ? attrs.files : [];
+        const release =
+          attrs.release ||
+          attrs.feature_details ||
+          '';
+
+        files.forEach((file: any) => {
+          const fileId = file?.file_id;
+          if (!fileId) return;
+
+          const name: string =
+            file?.file_name ||
+            release ||
+            `file_${fileId}`;
+
+          const id = this.encodeTrackId('opensubtitles', {
+            movieId: movie.id,
+            lang: langCode,
+            detail: name,
+            extra: { fileId },
+          });
+
+          const labelBase =
+            langCode === 'en'
+              ? 'English'
+              : langCode === 'fr'
+              ? 'Français'
+              : langCode.toUpperCase();
+
+          const trimmed =
+            name.length > 80 ? `${name.slice(0, 77)}…` : name;
+
+          tracks.push({
+            id,
+            lang: langCode as any,
+            source: 'opensubtitles',
+            label: `${labelBase} (OpenSubtitles – ${trimmed})`,
+          });
+        });
+      }
+
+      return tracks;
+    } catch {
+      return [];
     }
   }
 
