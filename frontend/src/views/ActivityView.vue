@@ -17,6 +17,15 @@
       :key="i"
     />
 
+    <v-alert
+      v-else-if="!comments.length && !error"
+      type="info"
+      variant="tonal"
+      class="mb-4"
+    >
+      {{ t('activity.noComments') }}
+    </v-alert>
+
     <v-list v-else density="comfortable">
       <v-list-item
         v-for="comment in comments"
@@ -81,6 +90,15 @@
       v-for="i in 3"
       :key="'fav-' + i"
     />
+
+    <v-alert
+      v-else-if="!favorites.length"
+      type="info"
+      variant="tonal"
+      class="mb-2"
+    >
+      {{ t('activity.noFavorites') }}
+    </v-alert>
 
     <v-list v-else density="comfortable">
       <v-list-item

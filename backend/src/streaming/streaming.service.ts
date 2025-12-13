@@ -54,6 +54,12 @@ export class StreamingService {
 
 		this.logger.log(`Streaming from file movie=${movie.id} path=${filePath}`);
 
+		// Everything going through ffmpeg just works better
+		const ext = path.extname(filePath).toLowerCase();
+		if (ext === '.mp4' || ext === '.m4v') {
+			this.logger.log(`Transcoding MP4/M4V for compatibility: ${filePath}`);
+			return this.streamFromFfmpeg(filePath, res, range);
+		}
 
 		// Vérifier si le format nécessite une conversion
 		if (this.needsConversion(filePath)) {

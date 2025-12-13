@@ -19,7 +19,7 @@ export default {
     saveChanges: 'Enregistrer les modifications',
     myProfile: 'Mon profil',
     userProfile: "Profil de l'utilisateur",
-    uploadAvatar: 'Téléverser un avatar',
+    uploadAvatar: 'Mettre en ligne un avatar',
     topMovies: 'Films populaires',
     ratingLabel: 'Note',
     search: 'Recherche',
@@ -105,5 +105,7 @@ export default {
     favorited: 'a ajouté aux favoris',
     aMovie: 'un film',
     loadFailed: "Échec du chargement de l'activité de la communauté",
+    noComments: "Aucun commentaire de la communauté pour le moment.",
+    noFavorites: "Aucune activité de favoris pour le moment.",
   },
 };

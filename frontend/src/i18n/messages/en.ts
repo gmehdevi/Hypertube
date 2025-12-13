@@ -105,5 +105,7 @@ export default {
     favorited: 'favorited',
     aMovie: 'a movie',
     loadFailed: 'Failed to load community activity',
+    noComments: 'No community comments yet.',
+    noFavorites: 'No favorites activity yet.',
   },
 };
