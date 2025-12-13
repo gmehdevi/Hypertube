@@ -21,7 +21,7 @@
       <v-list-item
         v-for="comment in comments"
         :key="comment.id"
-        :to="`/movies/${comment.movieId}`"
+        :to="`/movies/${comment.movieSlug || comment.movieId}`"
       >
         <template #prepend>
           <RouterLink
@@ -86,7 +86,7 @@
       <v-list-item
         v-for="fav in favorites"
         :key="fav.user.username + String(fav.movieId) + String(fav.favoriteAt)"
-        :to="`/movies/${fav.movieId}`"
+        :to="`/movies/${fav.movieSlug || fav.movieId}`"
       >
         <template #prepend>
           <RouterLink
@@ -143,6 +143,7 @@ const defaultAvatar = 'https://placehold.co/80x80?text=User';
 
 type FavoriteActivity = {
   movieId: string;
+  movieSlug?: string;
   user: {
     id: string;
     username: string;

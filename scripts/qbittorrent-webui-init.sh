@@ -65,11 +65,14 @@ value = "@ByteArray({}:{})".format(
 config.set("Preferences", "WebUI\\Username", username)
 config.set("Preferences", "WebUI\\Password_PBKDF2", value)
 config.set("Preferences", "Downloads\\SavePath", movies_path)
+# Enable a global ratio limit that pauses torrents once they finish
+# seeding, without removing them. ratio=0 with action=0 means "pause
+# immediately after completion".
 config.set("Preferences", "Bittorrent\\MaxRatioEnabled", "true")
 config.set("Preferences", "Bittorrent\\MaxRatio", "0")
-config.set("Preferences", "Bittorrent\\MaxRatioAction", "1")
-config.set("Preferences", "Bittorrent\\MaxSeedingMinutesEnabled", "true")
-config.set("Preferences", "Bittorrent\\MaxSeedingMinutes", "0")
+config.set("Preferences", "Bittorrent\\MaxRatioAction", "0")
+config.set("Preferences", "Bittorrent\\MaxSeedingMinutesEnabled", "false")
+config.set("Preferences", "Bittorrent\\MaxSeedingMinutes", "-1")
 config.set("LegalNotice", "Accepted", "true")
 
 with conf_path.open("w") as fp:

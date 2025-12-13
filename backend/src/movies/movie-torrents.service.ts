@@ -46,14 +46,34 @@ export class MovieTorrentsService {
     if (!movie?.title || !this.torrentSources.length) {
       return;
     }
+    // For Internet Archive–backed movies, only use Archive torrents so that
+    // playback always goes through BitTorrent pipeline and
+    const archiveIdentifier = this.getArchiveIdentifier(movie);
+    const sourcesToUse: TorrentSource[] = archiveIdentifier
+      ? (['archive'] as TorrentSource[])
+      : this.torrentSources;
+
+    // Start from any existing torrents but drop HTTP/mp4-style entries.
     const aggregated: MovieTorrent[] = Array.isArray(movie.torrents)
-      ? [...movie.torrents]
+      ? movie.torrents.filter((t) => t && t.type !== 'http')
       : [];
-    for (const source of this.torrentSources) {
+    for (const source of sourcesToUse) {
       if (source === 'archive') {
-        aggregated.push(...(await this.fetchArchiveTorrents(movie)));
+        const results = await this.withTimeout<MovieTorrent[]>(
+          this.fetchArchiveTorrents(movie),
+          15000,
+          `fetchArchiveTorrents movie=${movie.id}`,
+          [],
+        );
+        aggregated.push(...results);
       } else if (source === 'torrentsearch') {
-        aggregated.push(...(await this.fetchTorrentSearchResults(movie)));
+        const results = await this.withTimeout<MovieTorrent[]>(
+          this.fetchTorrentSearchResults(movie),
+          45000,
+          `fetchTorrentSearchResults movie=${movie.id}`,
+          [],
+        );
+        aggregated.push(...results);
       }
     }
     if (!aggregated.length) return;
@@ -72,6 +92,7 @@ export class MovieTorrentsService {
         page: 1,
         rows: 3,
         collections: this.archiveCollections,
+        requireTorrent: true,
       });
       docs.forEach((doc) => candidates.add(doc.identifier));
     }
@@ -138,16 +159,6 @@ export class MovieTorrentsService {
         quality: this.extractQualityLabel(videoFile?.name || torrentFile.name),
         url: `${baseUrl}${torrentFile.name}`,
         sizeBytes: this.parseArchiveSize(torrentFile.size),
-      });
-    }
-    if (videoFile) {
-      torrents.push({
-        source: 'internet-archive',
-        name: videoFile.name || identifier,
-        type: 'http',
-        quality: this.extractQualityLabel(videoFile.name),
-        url: `${baseUrl}${videoFile.name}`,
-        sizeBytes: this.parseArchiveSize(videoFile.size),
       });
     }
     return torrents;
@@ -276,5 +287,29 @@ export class MovieTorrentsService {
       .split(',')
       .map((value) => value.trim())
       .filter(Boolean);
+  }
+
+  private async withTimeout<T>(
+    promise: Promise<T>,
+    ms: number,
+    label: string,
+    fallback: T,
+  ): Promise<T> {
+    let timeoutId: any;
+    try {
+      return await Promise.race<T>([
+        promise,
+        new Promise<T>((resolve) => {
+          timeoutId = setTimeout(() => {
+            this.logger.warn(`Torrent enrichment timeout after ${ms}ms in ${label}`);
+            resolve(fallback);
+          }, ms);
+        }),
+      ]);
+    } finally {
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+      }
+    }
   }
 }

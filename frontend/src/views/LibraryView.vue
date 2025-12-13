@@ -188,8 +188,8 @@ const { t } = useI18n();
 
 const fallbackPoster = (title: string) => `https://placehold.co/400x600?text=${encodeURIComponent(title)}`;
 
-const loadMovies = async (append = false) => {
-  if (loading.value || (append && !hasMore.value)) return;
+const loadMovies = async (append = false, ignoreLoading = false) => {
+  if (!ignoreLoading && (loading.value || (append && !hasMore.value))) return;
   const requestId = ++lastRequestId;
   loading.value = true;
   loadError.value = null;
@@ -231,7 +231,7 @@ const reload = () => {
   movies.value = [];
   page.value = 1;
   hasMore.value = true;
-  loadMovies();
+  loadMovies(false, true);
 };
 
 const setupObserver = () => {
@@ -271,13 +271,27 @@ watch(provider, () => {
 });
 
 onMounted(() => {
-  loadMovies();
+  loadMovies(false, true);
   setupObserver();
 });
 
 onBeforeUnmount(() => {
   observer?.disconnect();
 });
+
+// Reload the current page when the UI language changes so that
+// titles, metadata and provider-specific content match the selected
+// locale.
+watch(
+  () => i18n.global.locale.value,
+  () => {
+    if (reloadTimeout !== null) {
+      clearTimeout(reloadTimeout);
+      reloadTimeout = null;
+    }
+    reload();
+  },
+);
 
 const resetFilters = () => {
   provider.value = 'tmdb';

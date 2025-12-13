@@ -1,6 +1,8 @@
 import axios from 'axios';
 import type { Movie } from './entities/movie.entity';
 
+const TMDB_HTTP_TIMEOUT_MS = 8000;
+
 export const TMDB_GENRES: Record<number, string> = {
   28: 'Action',
   16: 'Animation',
@@ -31,6 +33,7 @@ async function tmdbRequest<T>(token: string | undefined, path: string, params?: 
     const res = await axios.get<T>(`https://api.themoviedb.org/3${path}`, {
       headers: { Authorization: `Bearer ${token}` },
       params,
+      timeout: TMDB_HTTP_TIMEOUT_MS,
     });
     return res.data;
   } catch {
@@ -243,4 +246,3 @@ export function applyTmdbCredits(info: any, movie: Movie) {
     (movie as any).cast = mainCast;
   }
 }
-

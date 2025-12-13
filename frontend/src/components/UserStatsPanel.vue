@@ -45,6 +45,7 @@
         <v-list-item
           v-for="item in stats.recentMovies"
           :key="item.movieId + item.lastWatchedAt"
+          :to="`/movies/${item.movieId}`"
         >
           <template #prepend>
             <v-avatar size="40">

@@ -11,6 +11,7 @@ import { LocalAuthGuard } from '../common/guards/local-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { User } from '../users/entities/user.entity';
 import { ConfigService } from '@nestjs/config';
+import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 
 @Controller({
   path: '',
@@ -38,6 +39,16 @@ export class AuthController {
   @Post('auth/logout')
   logout() {
     return this.authService.logout();
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('auth/refresh')
+  async refresh(@CurrentUser() user: User) {
+    // Re-issue a fresh access token for the currently authenticated
+    // user. This enables a "sliding session" behavior as long as the
+    // client keeps interacting with the API before the token fully
+    // expires.
+    return this.authService.loginUser(user);
   }
 
   @Post('auth/forgot-password')

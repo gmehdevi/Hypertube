@@ -16,7 +16,9 @@ export class StreamingService {
 		private readonly subs: SubtitlesService,
 	) { }
 
-	// petite modifications pour consommer un torrent déjà géré par TorrentSessionService (pas d'ajout ici)
+
+	// Let Movie and Torrent Service handle source selection and
+	// allow Stream service to focus on streaming from a given source
 	async stream(
 		movie: Movie,
 		res: Response,
@@ -31,16 +33,27 @@ export class StreamingService {
 		);
 
 		if (!torrentHash) {
-			throw new HttpException('No active torrent for this movie', HttpStatus.BAD_REQUEST);
+			// Since we dont handle torrent anymore we just give up
+			this.logger.debug(
+				`No active torrent for movie=${movie.id}`,
+			);
+			if (!res.headersSent) {
+				res.status(204).end();
+			}
+			return;
 		}
 
 		// Attendre qu'un fichier soit disponible pour le streaming
 		const filePath = await this.torrentService.waitForPlayableFile(torrentHash, 10);
 		if (!filePath) {
-			throw new HttpException('No video file found in torrent or torrent has no seeders', HttpStatus.NOT_FOUND);
+			throw new HttpException(
+				'Torrent is still starting or has no playable video file yet. Please wait a bit and try again.',
+				HttpStatus.SERVICE_UNAVAILABLE,
+			);
 		}
 
 		this.logger.log(`Streaming from file movie=${movie.id} path=${filePath}`);
+
 
 		// Vérifier si le format nécessite une conversion
 		if (this.needsConversion(filePath)) {
@@ -55,7 +68,8 @@ export class StreamingService {
 	private needsConversion(filePath: string): boolean {
 		const ext = path.extname(filePath).toLowerCase();
 		// Formats non supportés nativement par les navigateurs modernes
-		const unsupportedFormats = ['.avi', '.flv', '.wmv', '.mpg', '.mpeg', '.3gp', '.rm', '.ogv'];
+		// add mkv
+		const unsupportedFormats = ['.mkv', '.avi', '.flv', '.wmv', '.mpg', '.mpeg', '.3gp', '.rm', '.ogv'];
 		return unsupportedFormats.includes(ext);
 	}
 
@@ -170,6 +184,8 @@ export class StreamingService {
 		);
 
 		const ffmpeg = spawn('ffmpeg', args);
+		// If client interrupts we need to know
+		let killedByClient = false;
 
 		// Headers pour streaming MP4
 		res.writeHead(200, {
@@ -198,6 +214,11 @@ export class StreamingService {
 		});
 
 		ffmpeg.on('close', (code) => {
+			// client disconnected is fine
+			if (killedByClient) {
+				this.logger.debug(`ffmpeg process terminated after client disconnect file=${filePath} code=${code}`);
+				return;
+			}
 			if (code !== 0) {
 				this.logger.error(`ffmpeg exited with code ${code}`);
 			} else {
@@ -208,30 +229,9 @@ export class StreamingService {
 		// Si le client ferme la connexion, tuer ffmpeg
 		res.on('close', () => {
 			this.logger.debug('Client closed connection, killing ffmpeg');
+			killedByClient = true;
 			ffmpeg.kill('SIGKILL');
 		});
-	}
-
-	private async streamFromUrl(url: string, res: Response, range?: string) {
-		const axios = require('axios');
-		const headers: Record<string, string> = {};
-		if (range) {
-			headers.Range = range;
-		}
-
-		try {
-			const response = await axios.get(url, {
-				headers,
-				responseType: 'stream',
-				validateStatus: (status: number) => status === 200 || status === 206,
-			});
-
-			res.writeHead(response.status, response.headers);
-			return response.data.pipe(res);
-		} catch (err) {
-			this.logger.error(`Failed to stream from URL: ${err}`);
-			throw new HttpException('Failed to stream from source', HttpStatus.BAD_GATEWAY);
-		}
 	}
 
 	private getContentType(filePath: string) {
@@ -293,35 +293,5 @@ export class StreamingService {
 				reject(err);
 			});
 		});
-	}
-
-	private selectTorrent(movie: Movie) {
-		if (!movie.torrents?.length) return null;
-
-		// qbit aime pas http
-		const torrentCandidates = movie.torrents.filter(
-			(t) => t.type !== 'http',
-		);
-		const pool = torrentCandidates.length ? torrentCandidates : movie.torrents;
-
-		const ranked = pool
-			.map((torrent) => ({ torrent, score: this.scoreTorrent(torrent) }))
-			.sort((a, b) => b.score - a.score);
-		return ranked[0]?.torrent ?? null;
-	}
-
-	private scoreTorrent(torrent: NonNullable<Movie['torrents']>[number]) {
-		let score = 0;
-		if (torrent.source?.toLowerCase().includes('archive')) score += 5;
-		if (torrent.type === 'http') score += 4;
-		if (torrent.quality?.includes('1080')) score += 2;
-		if (torrent.quality?.includes('720')) score += 1;
-		if (typeof torrent.seeds === 'number') {
-			score += Math.min(3, Math.log10(torrent.seeds + 1));
-		}
-		if (torrent.sizeBytes) {
-			score += Math.min(2, Math.log10(torrent.sizeBytes / (1024 * 1024) + 1));
-		}
-		return score;
 	}
 }

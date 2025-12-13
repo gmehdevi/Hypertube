@@ -66,29 +66,25 @@ const fallbackPoster = (title: string) => `https://placehold.co/400x600?text=${e
 const loadTopMovies = async () => {
   const lang = i18n.global.locale.value;
 
-  const [tmdbRes, archiveRes] = await Promise.all([
-    request<Paginated<MovieSummary>>('get', '/movies', {
-      params: {
-        page: 1,
-        pageSize: 6,
-        lang,
-        source: 'tmdb',
-      },
-    }),
-    request<Paginated<MovieSummary>>('get', '/movies', {
-      params: {
-        page: 1,
-        pageSize: 6,
-        lang,
-        source: 'archive',
-      },
-    }),
-  ]);
+  const res = await request<Paginated<MovieSummary>>('get', '/movies', {
+    params: {
+      page: 1,
+      pageSize: 12,
+      lang,
+      source: 'both',
+    },
+  });
 
-  const tmdbItems = tmdbRes?.items ?? [];
-  const archiveItems = archiveRes?.items ?? [];
-  // Providers may return more than requested; clamp to a small curated list
-  topMovies.value = [...tmdbItems, ...archiveItems].slice(0, 12);
+  const items = res?.items ?? [];
+  // Randomize order so TMDb and Internet Archive results are mixed.
+  const shuffled = [...items];
+  for (let i = shuffled.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  // Ensure we display a multiple of 4 movies as required.
+  const count = Math.floor(shuffled.length / 4) * 4 || shuffled.length;
+  topMovies.value = shuffled.slice(0, count);
 };
 
 onMounted(loadTopMovies);

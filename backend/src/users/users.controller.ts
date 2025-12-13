@@ -73,6 +73,12 @@ export class UsersController {
   }
 
   @UseGuards(JwtAuthGuard)
+  @Get(':id/stats')
+  async statsForUser(@Param('id') id: string) {
+    return this.userStatsService.forUser(id);
+  }
+
+  @UseGuards(JwtAuthGuard)
   @Patch(':id')
   async update(@Param('id') id: string, @Body() updateUserDto: UpdateUserDto, @CurrentUser() user: User) {
     if (!user || user.id !== id) {

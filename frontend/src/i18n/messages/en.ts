@@ -92,6 +92,10 @@ export default {
     sourceArchive: 'Source: Internet Archive',
     collectionsLabel: 'Collections',
     downloadsLabel: 'Downloads',
+    noTorrents: 'No torrent sources are currently available for this movie.',
+    loadFailed: 'Failed to load movie details.',
+    streamFailed: 'Unable to start the video stream. Please try again later.',
+    torrentStartFailed: 'Could not start the torrent download for this movie.',
   },
   activity: {
     title: 'Community activity',

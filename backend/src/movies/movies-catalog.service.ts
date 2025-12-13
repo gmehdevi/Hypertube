@@ -120,6 +120,8 @@ export class MoviesCatalogService {
       genre: query?.genre,
       sortBy: query?.sortBy,
       order: query?.order,
+      lang: query?.lang,
+      requireTorrent: true,
     });
     return docs.map((doc) => archiveDocToMovie(doc));
   }
@@ -141,6 +143,8 @@ export class MoviesCatalogService {
       genre: query?.genre,
       sortBy: query?.sortBy,
       order: query?.order,
+      lang: query?.lang,
+      requireTorrent: true,
     });
     return docs.map((doc) => archiveDocToMovie(doc));
   }
@@ -359,4 +363,3 @@ export class MoviesCatalogService {
     applyTmdbCredits(info, movie);
   }
 }
-

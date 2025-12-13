@@ -27,7 +27,21 @@ export class TorrentService {
 
 
   private get authHeaders() {
-    return {};
+    // qBittorrent WebUI enables CSRF protection by default and returns 403
+    // unless requests carry a Referer that matches the WebUI origin. All
+    // calls here are server-to-server within the docker network, so we can
+    // safely send a stable internal Referer.
+    try {
+      const base = this.api.defaults.baseURL || '';
+      const origin = base.replace(/\/api\/v2\/?$/, '/');
+      return origin
+        ? {
+            Referer: origin,
+          }
+        : {};
+    } catch {
+      return {};
+    }
   }
 
 
@@ -121,7 +135,9 @@ export class TorrentService {
   // Used by /v1/movies/:id/stream and /v1/movies/:id/torrent-activity (adds or reuses a torrent).
   async addTorrent(magnetOrUrl: string, savePath?: string): Promise<string | null> {
     await this.ensureSession();
-    this.logger.log(`Adding torrent: ${magnetOrUrl}`);
+    this.logger.log(
+      `addTorrent: requested url=${magnetOrUrl} savePath=${savePath || this.moviesPath}`,
+    );
 
     const isMagnet = magnetOrUrl.startsWith('magnet:');
 
@@ -148,7 +164,8 @@ export class TorrentService {
       }
     }
 
-    const category = `hypertube_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    // torrent-change: use a single reusable category instead of creating many throwaway ones
+    const category = 'Hypertube';
 
     if (isMagnet) {
       const payload = new URLSearchParams({
@@ -271,9 +288,11 @@ export class TorrentService {
         }`,
       );
     });
-    await this.applyAggressiveShareLimits(hash).catch((err) => {
+
+    // Ensure any per-torrent share limits cannot trigger automatic removal.
+    await this.disableShareLimits(hash).catch((err: any) => {
       this.logger.debug(
-        `configureTorrentForStreaming: setShareLimits failed hash=${hash} err=${
+        `configureTorrentForStreaming: disableShareLimits failed hash=${hash} err=${
           err?.message || String(err)
         }`,
       );
@@ -301,33 +320,6 @@ export class TorrentService {
         }`,
       );
     }
-  }
-
-  async applyAggressiveShareLimits(hash: string) {
-    await this.ensureSession();
-    await this.api
-      .post(
-        '/torrents/setShareLimits',
-        new URLSearchParams({
-          hashes: hash,
-          ratioLimit: '0',
-          seedingTimeLimit: '0',
-        }).toString(),
-        {
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-            ...this.authHeaders,
-          },
-        },
-      )
-      .catch((err: any) => {
-        this.logger.debug(
-          `applyAggressiveShareLimits: setShareLimits unsupported or failed hash=${hash} err=${
-            err?.message || String(err)
-          }`,
-        );
-      });
-    return true;
   }
 
   // Used by /v1/movies/:id/stream and /v1/movies/:id/torrent-activity (pauses torrent).
@@ -375,6 +367,34 @@ export class TorrentService {
       await this.setSpeedLimits(hash, 0, 0).catch(() => {});
     }
     return true;
+  }
+
+  /**
+   * Clear any per-torrent ratio / seeding time limits so that qBittorrent
+   * never auto-removes streaming torrents. Uses -1 to disable limits.
+   */
+  private async disableShareLimits(hash: string): Promise<void> {
+    await this.ensureSession();
+    const payload = new URLSearchParams({
+      hashes: hash,
+      ratioLimit: '-1',
+      seedingTimeLimit: '-1',
+    }).toString();
+    const headers = {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      ...this.authHeaders,
+    };
+    const res = await this.api.post('/torrents/setShareLimits', payload, {
+      headers,
+      validateStatus: () => true,
+    });
+    if (res.status < 200 || res.status >= 300) {
+      this.logger.debug(
+        `disableShareLimits: setShareLimits failed hash=${hash} status=${res.status} body=${JSON.stringify(
+          res.data,
+        )}`,
+      );
+    }
   }
 
   // Used by /v1/movies/:id/stream and /v1/movies/:id/torrent-activity (resumes torrent).
@@ -493,11 +513,20 @@ export class TorrentService {
   // Used by /v1/movies/:id/stream (waits until the torrent has a playable video file).
   async waitForPlayableFile(
     hash: string,
-    attempts = 10,
+    attempts = 20,
   ): Promise<string | null> {
-    const minSizeBytes = 8 * 1024 * 1024;
+    const minSizeBytes = 16 * 1024 * 1024;
     for (let i = 0; i < attempts; i++) {
-      const files = await this.getFiles(hash);
+      let files: any[] = [];
+      try {
+        files = await this.getFiles(hash);
+      } catch (err: any) {
+        this.logger.debug(
+          `waitForPlayableFile: attempt=${i + 1}/${attempts} hash=${hash} failed to query files: ${
+            err?.message || String(err)
+          }`,
+        );
+      }
       if (!files || files.length === 0) {
         this.logger.debug(
           `waitForPlayableFile: attempt=${i + 1}/${attempts} hash=${hash} no files yet`,
@@ -591,6 +620,16 @@ export class TorrentService {
       headers: this.authHeaders,
     });
     const list = Array.isArray(res.data) ? res.data : [];
-    return list[0] || null;
+    if (!list.length) return null;
+
+    // torrent-change: when using a shared category, pick the most recently added torrent
+    const latest = list.reduce((best: any | null, t: any) => {
+      if (!best) return t;
+      const a = typeof t.added_on === 'number' ? t.added_on : 0;
+      const b = typeof best.added_on === 'number' ? best.added_on : 0;
+      return a >= b ? t : best;
+    }, null as any | null);
+
+    return latest || null;
   }
 }

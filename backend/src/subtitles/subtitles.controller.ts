@@ -25,7 +25,12 @@ export class SubtitlesController {
       res.status(404).end();
       return;
     }
-    const movie = await this.moviesService.findOne(decoded.movieId);
+    // Subtitle retrieval does not require torrent discovery; skip
+    // torrent enrichment here to avoid expensive external calls and
+    // keep subtitle loads fast.
+    const movie = await this.moviesService.findOne(decoded.movieId, undefined, undefined, {
+      skipTorrentEnrich: true,
+    });
     const file = await this.subtitlesService.getTrackFile(movie, trackId);
     if (!file) {
       res.status(404).end();

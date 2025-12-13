@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ConfigService } from '@nestjs/config';
@@ -6,6 +6,8 @@ import { UsersService } from '../../users/users.service';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
+  private readonly logger = new Logger(JwtStrategy.name);
+
   constructor(private readonly configService: ConfigService, private readonly usersService: UsersService) {
     super({
       jwtFromRequest: ExtractJwt.fromExtractors([
@@ -19,6 +21,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
   async validate(payload: { sub: string; username: string }) {
     const user = await this.usersService.findById(payload.sub);
-    return user ? this.usersService.sanitize(user) : null;
+    if (!user) {
+      this.logger.debug(
+        `JwtStrategy.validate: user not found for sub=${payload.sub} username=${payload.username}`,
+      );
+      return null;
+    }
+    return this.usersService.sanitize(user);
   }
 }

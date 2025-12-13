@@ -4,16 +4,16 @@
       <v-card v-if="!movieLoading && movie">
         <v-responsive aspect-ratio="16/9">
           <video
-            v-if="streamUrl"
-            :key="streamUrl"
             ref="videoEl"
             controls
             class="w-100 h-100"
             @ended="markWatched"
             @timeupdate="onProgress"
             @loadedmetadata="onVideoReady"
+            @error="onVideoError"
+            @abort="onVideoAbort"
           >
-            <source :src="streamUrl" type="video/mp4" />
+            <source v-if="streamUrl" :src="streamUrl" type="video/mp4" />
             <track
               v-if="activeSubtitleTrack"
               :key="activeSubtitleTrack.id"
@@ -24,9 +24,6 @@
             />
             Your browser does not support the video tag.
           </video>
-          <v-sheet v-else class="d-flex align-center justify-center bg-grey-lighten-3">
-            <span class="text-medium-emphasis">{{ t('movie.loadingStream') }}</span>
-          </v-sheet>
         </v-responsive>
         <v-card-text class="pb-0">
           <div class="d-flex justify-space-between align-center">
@@ -68,6 +65,14 @@
             </v-chip>
           </div>
           <div class="mt-3 d-flex flex-column ga-2">
+            <v-alert
+              v-if="!movie?.torrents || movie.torrents.length === 0"
+              type="warning"
+              variant="tonal"
+              class="mb-2"
+            >
+              {{ t('movie.noTorrents') }}
+            </v-alert>
             <div v-if="subtitleTracks.length">
               <div class="text-caption text-medium-emphasis mb-1">
                 {{ t('movie.subtitlesLabel') }}
@@ -164,6 +169,14 @@
       <v-card>
         <v-card-title>{{ t('movie.comments') }}</v-card-title>
         <v-card-text>
+          <v-alert
+            v-if="streamError"
+            type="warning"
+            variant="tonal"
+            class="mb-4"
+          >
+            {{ streamError }}
+          </v-alert>
           <v-skeleton-loader
             v-if="commentsLoading"
             type="list-item-two-line"
@@ -203,7 +216,8 @@
           <v-btn
             color="primary"
             class="mt-2"
-            :disabled="newComment.length === 0 || loading"
+            :disabled="newComment.length === 0 || commentSubmitting"
+            :loading="commentSubmitting"
             @click="submitComment"
           >
             {{ t('movie.postComment') }}
@@ -243,8 +257,11 @@ const selectedSubtitleLang = ref<string | null>(null);
 const selectedSubtitleId = ref<string | null>(null);
 const videoEl = ref<HTMLVideoElement | null>(null);
 const lastProgressUpdate = ref(0);
+const lastStreamUrl = ref<string | null>(null);
+const isShuttingDown = ref(false);
 const movieLoading = ref(false);
 const commentsLoading = ref(false);
+const streamError = ref<string | null>(null);
 const defaultAvatar = 'https://placehold.co/80x80?text=User';
 
 const { request, api, loading, authToken } = useApi();
@@ -327,6 +344,11 @@ const startTorrentActivity = async () => {
     },
   );
   activeTorrentHash.value = res?.hash || null;
+  if (!activeTorrentHash.value) {
+    streamError.value = t('movie.torrentStartFailed');
+  } else {
+    streamError.value = null;
+  }
 };
 
 const stopTorrentActivity = async () => {
@@ -384,11 +406,16 @@ const isFavorite = computed(() => Boolean(movie.value?.userStatus?.favorite));
 
 
 
+const commentSubmitting = ref(false);
+
 const submitComment = async () => {
+  if (!newComment.value.trim() || commentSubmitting.value) return;
   commentError.value = null;
+  commentSubmitting.value = true;
   const created = await request<CommentDTO>('post', `/movies/${movieId}/comments`, {
     data: { content: newComment.value },
   });
+  commentSubmitting.value = false;
   if (created) {
     comments.value = [created, ...comments.value];
     newComment.value = '';
@@ -444,6 +471,8 @@ const loadMovie = async () => {
     selectedSubtitleId.value = null;
 
     refreshSubtitlesOnce().catch(() => {});
+  } else {
+    streamError.value = t('movie.loadFailed');
   }
   movieLoading.value = false;
 };
@@ -459,7 +488,6 @@ const stopVideoPlayback = () => {
   if (!el) return;
   try {
     el.pause();
-    el.removeAttribute('src');
     el.load();
   } catch {
     // ignore player cleanup errors
@@ -475,6 +503,39 @@ const toggleFavorite = async () => {
   applyStatusUpdate(status);
 };
 
+// Reload the video element whenever the stream URL changes so that
+// switching torrent sources reliably starts the new stream.
+watch(streamUrl, (url) => {
+  const el = videoEl.value;
+  const previous = lastStreamUrl.value;
+  lastStreamUrl.value = url;
+
+  if (!el) return;
+  if (!url) {
+    try {
+      el.pause();
+      el.load();
+    } catch {
+      // ignore player reset errors
+    }
+    return;
+  }
+
+  // On the very first stream URL assignment, avoid forcing a reload.
+  // Let the browser attach the new source naturally so that the first
+  // user click to play does not race with our own reset logic.
+  if (previous === null) {
+    return;
+  }
+
+  try {
+    el.pause();
+    el.load();
+  } catch {
+    // ignore player reload errors
+  }
+});
+
 const markWatched = async () => {
   const status = await request<UserMovieStatus>('patch', `/movies/${movieId}/status`, {
     data: { watched: true },
@@ -489,7 +550,6 @@ const onProgress = async (event: Event) => {
   lastProgressUpdate.value = el.currentTime;
   const status = await request<UserMovieStatus>('patch', `/movies/${movieId}/status`, {
     data: {
-      watched: el.currentTime / (el.duration || 1) > 0.9,
       progressSeconds: Math.round(el.currentTime),
     },
   });
@@ -543,6 +603,41 @@ const onVideoReady = () => {
   applySelectedSubtitle();
 };
 
+const onVideoError = (event: Event) => {
+  if (isShuttingDown.value) {
+    // Ignore errors triggered while the component is being torn down
+    // (e.g. navigation away, route change). In those cases, any media
+    // pipeline aborts are expected and should not surface as warnings.
+    return;
+  }
+  const el = event.target as HTMLVideoElement | null;
+  const src = el?.currentSrc || streamUrl.value || '(none)';
+  const error = el?.error;
+  // eslint-disable-next-line no-console
+  console.error('MovieView: video error', {
+    src,
+    networkState: el?.networkState,
+    readyState: el?.readyState,
+    errorCode: error?.code,
+    errorMessage: error?.message,
+  });
+  streamError.value = t('movie.streamFailed');
+};
+
+const onVideoAbort = (event: Event) => {
+  const el = event.target as HTMLVideoElement | null;
+  const src = el?.currentSrc || streamUrl.value || '(none)';
+  // eslint-disable-next-line no-console
+  console.debug('MovieView: video abort', {
+    src,
+    networkState: el?.networkState,
+    readyState: el?.readyState,
+  });
+  // Treat abort as a benign condition most of the time (e.g. when
+  // navigating away or switching torrents) and do not surface a user‑
+  // facing error here.
+};
+
 watch(selectedSubtitleId, () => {
   if (!selectedSubtitleId.value) {
     selectedSubtitleLang.value = null;
@@ -558,15 +653,65 @@ onMounted(() => {
   loadMovie();
   loadComments();
   const beforeUnload = () => {
+    isShuttingDown.value = true;
     stopVideoPlayback();
     // Best-effort attempt; network may be cut early.
     stopTorrentActivity().catch(() => {});
   };
   window.addEventListener('beforeunload', beforeUnload);
   onUnmounted(() => {
+    isShuttingDown.value = true;
     stopVideoPlayback();
     window.removeEventListener('beforeunload', beforeUnload);
     stopTorrentActivity().catch(() => {});
   });
+});
+
+// When the UI language changes, refetch the movie details and
+// subtitle tracks so that titles, synopsis, cast labels, torrents and
+// available subtitles reflect the newly selected locale.
+watch(
+  () => i18n.global.locale.value,
+  () => {
+    loadMovie();
+  },
+);
+
+// Locally suppress benign unhandled promise rejections from media
+// playback (Firefox reports "The fetching process for the media
+// resource was aborted by the user agent" when navigating away while
+// a <video> is loading). This is scoped to the movie view so it
+// doesn't affect the rest of the app.
+let mediaAbortHandler: ((event: PromiseRejectionEvent) => void) | null = null;
+
+onMounted(() => {
+  mediaAbortHandler = (event: PromiseRejectionEvent) => {
+    const reason = event.reason as any;
+    if (reason instanceof DOMException) {
+      const msg = typeof reason.message === 'string' ? reason.message : '';
+      const name = reason.name || '';
+      // Firefox reports "The fetching process for the media resource
+      // was aborted by the user agent" when a play() promise is
+      // rejected because loading was interrupted (e.g. fast
+      // navigation, source switch). With privacy.resistFingerprinting
+      // enabled the message may be blank, but the DOMException name
+      // is typically "AbortError". Treat both forms as benign and
+      // suppress the unhandled rejection noise.
+      if (
+        msg.includes('The fetching process for the media resource was aborted') ||
+        name === 'AbortError'
+      ) {
+        event.preventDefault();
+      }
+    }
+  };
+  window.addEventListener('unhandledrejection', mediaAbortHandler);
+});
+
+onUnmounted(() => {
+  if (mediaAbortHandler) {
+    window.removeEventListener('unhandledrejection', mediaAbortHandler);
+    mediaAbortHandler = null;
+  }
 });
 </script>

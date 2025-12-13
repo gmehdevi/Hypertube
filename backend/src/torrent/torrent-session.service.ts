@@ -25,6 +25,12 @@ export class TorrentSessionService {
     userId: string,
     magnetOrUrl: string,
   ): Promise<string> {
+    this.logger.debug(
+      `activateForUser: movieId=${movieId} userId=${userId} magnetOrUrl=${magnetOrUrl.slice(
+        0,
+        80,
+      )}...`,
+    );
     const hash = await this.torrents.addTorrent(magnetOrUrl);
     if (!hash) {
       throw new Error('Unable to determine torrent hash when activating activity');

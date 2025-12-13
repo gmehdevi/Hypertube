@@ -3,6 +3,7 @@ import type { Movie } from './entities/movie.entity';
 
 const ADVANCED_SEARCH_URL = 'https://archive.org/advancedsearch.php';
 const METADATA_URL = 'https://archive.org/metadata';
+const HTTP_TIMEOUT_MS = 8000;
 const DOC_FIELDS = [
   'identifier',
   'title',
@@ -46,6 +47,13 @@ export interface ArchiveQueryOptions {
   genre?: string;
   sortBy?: 'title' | 'year' | 'rating';
   order?: 'ASC' | 'DESC';
+  lang?: string;
+  // When true, restrict results to items that expose an "Archive
+  // BitTorrent" file, ensuring that at least one .torrent is
+  // available for the entry. This is primarily used by the torrent
+  // discovery layer so that Internet Archive results are always
+  // backed by a torrent file instead of only HTTP assets.
+  requireTorrent?: boolean;
 }
 
 export interface ArchiveSearchOptions extends ArchiveQueryOptions {
@@ -71,13 +79,11 @@ export function archiveMovieId(identifier: string): string {
 }
 
 export async function popularArchiveDocs(opts: ArchiveQueryOptions): Promise<ArchiveDoc[]> {
-  const q = buildQuery(undefined, opts);
-  return runArchiveQuery(q, opts);
+  return runArchiveQuery(undefined, opts);
 }
 
 export async function searchArchiveDocs(opts: ArchiveSearchOptions): Promise<ArchiveDoc[]> {
-  const q = buildQuery(opts.query, opts);
-  return runArchiveQuery(q, opts);
+  return runArchiveQuery(opts.query, opts);
 }
 
 export function archiveDocToMovie(doc: ArchiveDoc): Movie {
@@ -126,7 +132,9 @@ export function archiveDocToMovie(doc: ArchiveDoc): Movie {
 
 export async function fetchArchiveMovie(identifier: string): Promise<Movie | null> {
   try {
-    const { data } = await axios.get(`${METADATA_URL}/${identifier}`);
+    const { data } = await axios.get(`${METADATA_URL}/${identifier}`, {
+      timeout: HTTP_TIMEOUT_MS,
+    });
     if (!data?.metadata) return null;
     return metadataToMovie(identifier, data);
   } catch {
@@ -136,7 +144,9 @@ export async function fetchArchiveMovie(identifier: string): Promise<Movie | nul
 
 export async function fetchArchiveFiles(identifier: string): Promise<ArchiveFile[] | null> {
   try {
-    const { data } = await axios.get(`${METADATA_URL}/${identifier}`);
+    const { data } = await axios.get(`${METADATA_URL}/${identifier}`, {
+      timeout: HTTP_TIMEOUT_MS,
+    });
     return data?.files || null;
   } catch {
     return null;
@@ -196,6 +206,20 @@ function buildQuery(term: string | undefined, opts: ArchiveQueryOptions) {
     parts.push(`title:("${escapeTerm(term)}")`);
   }
 
+  if (opts.lang) {
+    const lc = opts.lang.toLowerCase();
+    const short = lc.split('-')[0];
+    let clause: string;
+    if (short === 'en') {
+      clause = '"eng" OR "english"';
+    } else if (short === 'fr') {
+      clause = '"fre" OR "fra" OR "french"';
+    } else {
+      clause = `"${escapeTerm(short)}"`;
+    }
+    parts.push(`language:(${clause})`);
+  }
+
   if (opts.collections && opts.collections.length) {
     const col = opts.collections.map((c) => `"${escapeTerm(c)}"`).join(' OR ');
     parts.push(`collection:(${col})`);
@@ -213,11 +237,23 @@ function buildQuery(term: string | undefined, opts: ArchiveQueryOptions) {
     parts.push(`(subject:("${term}") OR genre:("${term}"))`);
   }
 
+  if (opts.requireTorrent) {
+    // Restrict results to items that have an "Archive BitTorrent"
+    // derivative, which guarantees that at least one .torrent file
+    // exists for the entry.
+    parts.push('format:("Archive BitTorrent")');
+  }
+
   return parts.join(' AND ');
 }
 
-async function runArchiveQuery(q: string, opts: ArchiveQueryOptions): Promise<ArchiveDoc[]> {
+async function runArchiveQuery(
+  term: string | undefined,
+  opts: ArchiveQueryOptions,
+): Promise<ArchiveDoc[]> {
   try {
+    const q = buildQuery(term, opts);
+
     let sortField = 'downloads';
     if (opts.sortBy === 'title') {
       sortField = 'titleSorter';
@@ -228,17 +264,33 @@ async function runArchiveQuery(q: string, opts: ArchiveQueryOptions): Promise<Ar
     }
     const direction = opts.order?.toUpperCase() === 'DESC' ? 'desc' : 'asc';
 
-    const { data } = await axios.get(ADVANCED_SEARCH_URL, {
-      params: {
-        q,
-        rows: opts.rows,
-        page: opts.page,
-        output: 'json',
-        'fl[]': DOC_FIELDS,
-        'sort[]': `${sortField} ${direction}`,
-      },
-    });
-    return (data?.response?.docs || []) as ArchiveDoc[];
+    const fetchDocs = async (queryString: string) => {
+      const { data } = await axios.get(ADVANCED_SEARCH_URL, {
+        params: {
+          q: queryString,
+          rows: opts.rows,
+          page: opts.page,
+          output: 'json',
+          'fl[]': DOC_FIELDS,
+          'sort[]': `${sortField} ${direction}`,
+        },
+        timeout: HTTP_TIMEOUT_MS,
+      });
+      return (data?.response?.docs || []) as ArchiveDoc[];
+    };
+
+    let docs = await fetchDocs(q);
+
+    // If a language filter was applied but yielded no results, try again
+    // without the language clause so that the UI still shows popular IA
+    // movies even when language metadata is incomplete.
+    if (!docs.length && opts.lang) {
+      const { lang, ...rest } = opts;
+      const qFallback = buildQuery(term, { ...rest, lang: undefined } as ArchiveQueryOptions);
+      docs = await fetchDocs(qFallback);
+    }
+
+    return docs;
   } catch {
     return [];
   }

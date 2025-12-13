@@ -21,11 +21,18 @@ export class ActivityController {
       statuses.map(async (status) => {
         let movieTitle: string | undefined;
         let moviePosterUrl: string | undefined;
+        let movieSlug: string | undefined;
         try {
-          const movie = await this.moviesService.findOne(status.movieId);
+          // Community activity only needs basic movie metadata; skip
+          // torrent enrichment and per-user status to keep this
+          // endpoint fast even when external APIs are slow.
+          const movie = await this.moviesService.findOne(status.movieId, undefined, undefined, {
+            skipTorrentEnrich: true,
+          });
           if (movie) {
             movieTitle = movie.title;
             moviePosterUrl = movie.posterUrl || undefined;
+            movieSlug = movie.slug || undefined;
           }
         } catch {
           // ignore lookup failures
@@ -40,6 +47,7 @@ export class ActivityController {
           favoriteAt: status.lastWatchedAt?.toISOString() || null,
           movieTitle,
           moviePosterUrl: moviePosterUrl ?? null,
+          movieSlug: movieSlug ?? undefined,
         };
       }),
     );

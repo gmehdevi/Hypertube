@@ -92,6 +92,10 @@ export default {
     sourceArchive: 'Source : Internet Archive',
     collectionsLabel: 'Collections',
     downloadsLabel: 'Téléchargements',
+    noTorrents: "Aucune source torrent n'est actuellement disponible pour ce film.",
+    loadFailed: 'Échec du chargement des détails du film.',
+    streamFailed: 'Impossible de démarrer le flux vidéo. Veuillez réessayer plus tard.',
+    torrentStartFailed: 'Impossible de démarrer le téléchargement torrent pour ce film.',
   },
   activity: {
     title: 'Activité de la communauté',
