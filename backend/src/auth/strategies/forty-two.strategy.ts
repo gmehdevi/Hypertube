@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { Strategy } from 'passport-42';
 import { ConfigService } from '@nestjs/config';
@@ -6,6 +6,8 @@ import { AuthService } from '../auth.service';
 
 @Injectable()
 export class FortyTwoStrategy extends PassportStrategy(Strategy, '42') {
+  private readonly logger = new Logger(FortyTwoStrategy.name);
+
   constructor(private readonly configService: ConfigService, private readonly authService: AuthService) {
     super({
       clientID: configService.get<string>('OAUTH42_CLIENT_ID') || '',
@@ -18,10 +20,13 @@ export class FortyTwoStrategy extends PassportStrategy(Strategy, '42') {
   }
 
   async validate(accessToken: string, refreshToken: string, profile: any) {
+    const raw = profile?._json ?? profile;
     const photo =
+      raw?.image?.versions?.medium ||
+      raw?.image?.link ||
       profile?.photos?.[0]?.value ||
-      profile?._json?.image_url_2x ||
-      profile?._json?.image_url ||
+      raw?.image_url_2x ||
+      raw?.image_url ||
       undefined;
 
     return this.authService.handleOAuthLogin('42', {

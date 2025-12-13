@@ -119,6 +119,10 @@ export class UsersService {
   }): Promise<User> {
     const existingByProvider = await this.findByOAuth(params.provider, params.oauthId);
     if (existingByProvider) {
+      if (params.avatarUrl && params.avatarUrl !== existingByProvider.avatarUrl) {
+        existingByProvider.avatarUrl = params.avatarUrl;
+        return this.usersRepository.save(existingByProvider);
+      }
       return existingByProvider;
     }
 
