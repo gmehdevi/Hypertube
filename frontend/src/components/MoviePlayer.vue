@@ -4,10 +4,12 @@
       <video
         ref="videoEl"
         controls
+        preload="metadata"
         class="w-100 h-100"
         @ended="markWatched"
         @timeupdate="onProgress"
         @loadedmetadata="onVideoReady"
+        @durationchange="onVideoReady"
         @error="onVideoError"
       >
         <track
@@ -123,6 +125,12 @@ const subtitlesFileBase = computed(
 
 const subtitleUrlForTrack = (trackId: string) =>
   `${subtitlesFileBase.value}/${encodeURIComponent(trackId)}${tokenQuery.value}`;
+
+const movieDurationSeconds = computed(() => {
+  if (typeof props.movie.durationSeconds === 'number') return props.movie.durationSeconds;
+  if (typeof props.movie.runtimeMinutes === 'number') return props.movie.runtimeMinutes * 60;
+  return null;
+});
 
 const activeSubtitleTrack = computed(() =>
   subtitleTracks.value.find((t) => t.id === selectedSubtitleId.value) || null,
@@ -327,13 +335,34 @@ const attachStream = () => {
 
   const src = streamUrl.value;
 
-  if (el.canPlayType('application/vnd.apple.mpegurl')) {
+  const canPlayNative = el.canPlayType('application/vnd.apple.mpegurl');
+
+  if (canPlayNative && !Hls.isSupported()) {
     if (hlsInstance.value) {
       hlsInstance.value.destroy();
       hlsInstance.value = null;
     }
     el.src = src;
     el.load();
+    
+    const duration = movieDurationSeconds.value;
+    if (duration && Number.isFinite(duration) && duration > 0) {
+      const setDuration = () => {
+        if (el.duration !== duration) {
+          try {
+            Object.defineProperty(el, 'duration', {
+              get: () => duration,
+              configurable: true,
+            });
+          } catch {
+            // ignore
+          }
+        }
+      };
+      el.addEventListener('loadedmetadata', setDuration);
+      el.addEventListener('durationchange', setDuration);
+      setTimeout(setDuration, 500);
+    }
     return;
   }
 
@@ -341,9 +370,33 @@ const attachStream = () => {
     if (hlsInstance.value) {
       hlsInstance.value.destroy();
     }
-    const hls = new Hls({ lowLatencyMode: true, enableWorker: true });
+    const hls = new Hls({
+      enableWorker: true,
+      lowLatencyMode: false,
+    });
     hls.loadSource(src);
     hls.attachMedia(el);
+    
+    const duration = movieDurationSeconds.value;
+    if (duration && Number.isFinite(duration) && duration > 0) {
+      const setDuration = () => {
+        if (el.duration !== duration) {
+          try {
+            Object.defineProperty(el, 'duration', {
+              get: () => duration,
+              configurable: true,
+            });
+          } catch {
+            // ignore
+          }
+        }
+      };
+      hls.on(Hls.Events.MANIFEST_PARSED, setDuration);
+      hls.on(Hls.Events.LEVEL_LOADED, setDuration);
+      el.addEventListener('loadedmetadata', setDuration);
+      el.addEventListener('durationchange', setDuration);
+    }
+    
     hls.on(Hls.Events.ERROR, (_, data) => {
       if (data?.fatal) {
         streamError.value = t('movie.streamFailed');

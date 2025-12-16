@@ -120,7 +120,7 @@ export class StreamingService {
 		}
 
 		try {
-			const filePath = await this.torrentService.waitForPlayableFile(torrentHash, 10);
+			const filePath = await this.torrentService.waitForPlayableFile(torrentHash, 20);
 			if (!filePath) {
 				throw new HttpException(
 					'Torrent is still starting or has no playable video file yet. Please wait a bit and try again.',
@@ -130,23 +130,28 @@ export class StreamingService {
 
 			const sessionKey = `${movie.id}-${torrentHash}`;
 			const session = await this.ensureHlsSession(sessionKey, filePath);
-			await this.waitForFile(session.manifestPath, 15_000);
+			await this.waitForFile(session.manifestPath, 60_000);
 			// Ensure the first segment exists before serving the manifest to reduce initial 404s.
 			const firstSegment = path.join(session.dir, 'segment_00000.ts');
 			try {
-				await this.waitForFile(firstSegment, 15_000);
+				await this.waitForFile(firstSegment, 60_000);
 			} catch {
 				// If the first segment is still not ready, continue; segment handler also waits.
 			}
 
 			const raw = await fs.promises.readFile(session.manifestPath, 'utf8');
+			// If ffmpeg has finished, append EXT-X-ENDLIST so players know the stream is complete.
+			const ffmpegDone = session.ffmpeg.exitCode !== null;
+			const manifestWithEnd = ffmpegDone && !raw.includes('#EXT-X-ENDLIST')
+				? raw.trimEnd() + '\n#EXT-X-ENDLIST\n'
+				: raw;
 			const qs = new URLSearchParams();
 			if (authToken) qs.set('token', authToken);
 			if (typeof torrentIndex === 'number') qs.set('torrentIndex', String(torrentIndex));
 			const querySuffix = qs.toString();
 			const manifest = querySuffix
-				? raw.replace(/^(.*segment_\d+\.ts)$/gm, `$1?${querySuffix}`)
-				: raw;
+				? manifestWithEnd.replace(/^(.*segment_\d+\.ts)$/gm, `$1?${querySuffix}`)
+				: manifestWithEnd;
 
 			res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
 			res.setHeader('Cache-Control', 'no-cache');
@@ -394,7 +399,8 @@ export class StreamingService {
 			'-b:a', '128k',
 			'-hls_time', '4',
 			'-hls_list_size', '0',
-			'-hls_flags', 'delete_segments+append_list+independent_segments',
+			'-hls_playlist_type', 'event',
+			'-hls_flags', 'independent_segments',
 			'-hls_base_url', 'stream/',
 			'-hls_segment_filename', path.join(dir, 'segment_%05d.ts'),
 			manifestPath,
