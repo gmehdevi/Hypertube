@@ -24,6 +24,7 @@ Commands:
   restart svc  Restart a specific service
   reset-db     Drop the database volume to start fresh
   sync         Generate backend/.env and frontend/.env from root .env
+  seed-demo    Seed demo data with 50 random users
 EOF
 }
 
@@ -75,6 +76,9 @@ case "$cmd" in
     ;;
   sync|sync-env)
     ./scripts/sync-env.sh
+    ;;
+  seed-demo)
+    ${COMPOSE_BIN} -f docker-compose.yml -f docker-compose.dev.yml run --rm backend-dev sh -lc "npm install && node scripts/seed-demo-data.js --users 50"
     ;;
   *)
     usage

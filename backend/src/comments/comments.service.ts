@@ -21,7 +21,7 @@ export class CommentsService {
   async create(dto: CommentCreatePayload, author: User): Promise<CommentDTO> {
     const movie = await this.ensureMovieEntity(dto.movieId);
     const comment = this.commentsRepository.create({
-      content: dto.content,
+      content: dto.comment,
       movie,
       author,
     });
@@ -30,10 +30,15 @@ export class CommentsService {
     return this.toDto({ ...saved, movie, author } as Comment);
   }
 
-  async findLatest(limit = 50): Promise<CommentDTO[]> {
+  async findLatest(limit = 50, page = 1): Promise<CommentDTO[]> {
+    const safeLimit = Math.max(1, Math.min(limit, 200));
+    const safePage = page > 0 ? page : 1;
+    const skip = (safePage - 1) * safeLimit;
+
     const comments = await this.commentsRepository.find({
       order: { createdAt: 'DESC' },
-      take: limit,
+      take: safeLimit,
+      skip,
       relations: ['movie', 'author'],
     });
     return comments.map((c) => this.toDto(c));
@@ -72,7 +77,7 @@ export class CommentsService {
     if (comment.author.id !== user.id) {
       throw new ForbiddenException();
     }
-    comment.content = dto.content;
+    comment.content = dto.comment;
     const saved = await this.commentsRepository.save(comment);
     return this.toDto(saved);
   }

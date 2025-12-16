@@ -40,8 +40,14 @@ export class UsersController {
   ) {}
 
   @Get()
-  findAll() {
-    return this.usersService.findAll().then((users) => users.map((u) => this.usersService.sanitizePublic(u as User)));
+  async findAll() {
+    const users = await this.usersService.findAll();
+    // Public listing is restricted to basic information as described
+    // in the subject: id and username only.
+    return users.map((u) => ({
+      id: u.id,
+      username: u.username,
+    }));
   }
 
   @UseGuards(JwtAuthGuard)
@@ -69,7 +75,12 @@ export class UsersController {
     if (!user) {
       throw new NotFoundException('User not found');
     }
-    return this.usersService.sanitize(user);
+    return {
+      id: user.id,
+      username: user.username,
+      email: user.email,
+      profilePictureUrl: user.avatarUrl ?? null,
+    };
   }
 
   @UseGuards(JwtAuthGuard)

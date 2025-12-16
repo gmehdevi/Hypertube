@@ -52,6 +52,33 @@ export class MoviesController {
   }
 
   @UseGuards(JwtAuthGuard)
+  @Get(':id/stream/check')
+  async streamCheck(
+    @Param('id') id: string,
+    @Query('torrentIndex') torrentIndex?: string,
+    @Query('lang') lang?: string,
+    @CurrentUser() user?: User,
+  ) {
+    const index =
+      typeof torrentIndex === 'string' && torrentIndex !== ''
+        ? Number.parseInt(torrentIndex, 10)
+        : undefined;
+    try {
+      return await this.moviesService.streamCheck(
+        id,
+        user?.id,
+        lang || user?.preferredLanguage,
+        index,
+      );
+    } catch {
+      // Never surface internal errors to the client for this probe
+      // endpoint; simply report "not ready" to avoid 5xx codes and
+      // noisy console errors in the browser.
+      return { ready: false };
+    }
+  }
+
+  @UseGuards(JwtAuthGuard)
   @Get(':id/subtitles')
   async listSubtitles(
     @Param('id') id: string,

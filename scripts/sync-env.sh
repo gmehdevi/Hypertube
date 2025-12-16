@@ -14,16 +14,26 @@ mkdir -p backend frontend
 > "$BACKEND_ENV"
 > "$FRONTEND_ENV"
 
+tmdb_flag=""
+
 while IFS= read -r line; do
-  # trim leading spaces for reliable checks
   line="${line#"${line%%[![:space:]]*}"}"
   [[ -z "$line" || "$line" =~ ^\s*# ]] && continue
+
+  if [[ "$line" == ENABLE_TMDB=* ]]; then
+    tmdb_flag="${line#ENABLE_TMDB=}"
+  fi
+
   if [[ "$line" == VITE_* ]]; then
     echo "$line" >> "$FRONTEND_ENV"
   else
     echo "$line" >> "$BACKEND_ENV"
   fi
 done < "$ROOT_ENV"
+
+if [[ -n "$tmdb_flag" ]]; then
+  echo "VITE_ENABLE_TMDB=$tmdb_flag" >> "$FRONTEND_ENV"
+fi
 
 echo "Synced env vars:"
 echo "  -> $BACKEND_ENV"

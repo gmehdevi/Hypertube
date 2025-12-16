@@ -17,13 +17,38 @@ export class UserStatusService {
   ) {}
 
   async upsert(user: User, dto: UpdateStatusDto): Promise<UserMovieStatus> {
-    let status = await this.statusRepository.findOne({
-      where: { userId: user.id, movieId: dto.movieId },
-    });
+    const rawMovieId = dto.movieId;
+    const normalizedMovieId = await this.normalizeMovieId(rawMovieId);
+
+    let status: UserMovieStatus | null = null;
+
+    if (normalizedMovieId && normalizedMovieId !== rawMovieId) {
+      // Prefer an existing status row that already uses the normalized
+      // movie id (i.e. the Movie entity's UUID), but fall back to any
+      // legacy row that still references the raw external id. If we
+      // find a legacy row, migrate it to the normalized id so future
+      // lookups (and cleanup by Movie.id) stay consistent.
+      status =
+        (await this.statusRepository.findOne({
+          where: { userId: user.id, movieId: normalizedMovieId },
+        })) ||
+        (await this.statusRepository.findOne({
+          where: { userId: user.id, movieId: rawMovieId },
+        }));
+
+      if (status && status.movieId !== normalizedMovieId) {
+        status.movieId = normalizedMovieId;
+      }
+    } else if (normalizedMovieId) {
+      status = await this.statusRepository.findOne({
+        where: { userId: user.id, movieId: normalizedMovieId },
+      });
+    }
+
     if (!status) {
       status = this.statusRepository.create({
         userId: user.id,
-        movieId: dto.movieId,
+        movieId: normalizedMovieId || rawMovieId,
       });
       status.watchTimeSeconds = 0;
       status.watchCount = 0;
@@ -88,6 +113,40 @@ export class UserStatusService {
     return this.statusRepository.save(status);
   }
 
+  // Resolve a stable movie identifier for status rows. When a Movie
+  // entity exists for the given id/slug, we use its UUID so that
+  // attachStatuses (which works with Movie.id) and cleanup (which
+  // uses storagePath → Movie.id) see the same key. For catalog-only
+  // movies, we keep using the raw id.
+  private async normalizeMovieId(movieId?: string): Promise<string | undefined> {
+    if (!movieId) return undefined;
+
+    // Already a UUID: keep as-is, whether or not we currently have
+    // a Movie row. This is the canonical identifier in the database.
+    if (isUUID(movieId)) {
+      return movieId;
+    }
+
+    // Try to find a persisted Movie row whose slug or imdbId matches
+    // the external id used by the catalog and routes.
+    const movie =
+      (await this.movieRepository.findOne({
+        where: { slug: movieId },
+        select: ['id'],
+      })) ||
+      (await this.movieRepository.findOne({
+        where: { imdbId: movieId },
+        select: ['id'],
+      }));
+
+    if (movie?.id) {
+      return movie.id;
+    }
+
+    // Fallback: use the raw id when there is no persisted Movie.
+    return movieId;
+  }
+
   private async getMovieDurationSeconds(movieId: string): Promise<number | null> {
     if (!isUUID(movieId)) {
       return null;
@@ -112,11 +171,16 @@ export class UserStatusService {
     return this.statusRepository.findOne({ where: { userId, movieId } });
   }
 
-  async latestFavorites(limit = 50): Promise<UserMovieStatus[]> {
+  async latestFavorites(limit = 50, page = 1): Promise<UserMovieStatus[]> {
+    const safeLimit = Math.max(1, Math.min(limit, 200));
+    const safePage = page > 0 ? page : 1;
+    const skip = (safePage - 1) * safeLimit;
+
     return this.statusRepository.find({
       where: { favorite: true },
       order: { lastWatchedAt: 'DESC' },
-      take: limit,
+      take: safeLimit,
+      skip,
       relations: ['user'],
     });
   }

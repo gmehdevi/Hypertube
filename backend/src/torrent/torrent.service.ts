@@ -10,6 +10,7 @@ export class TorrentService {
   private readonly logger = new Logger(TorrentService.name);
   private readonly api: AxiosInstance;
   private readonly moviesPath: string;
+  private readonly baseMinSizeBytes = 16 * 1024 * 1024;
 
   private cookies: string[] = [];
 
@@ -176,12 +177,24 @@ export class TorrentService {
         category,
       });
 
-      await this.api.post('/torrents/add', payload.toString(), {
+      const res = await this.api.post('/torrents/add', payload.toString(), {
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           ...this.authHeaders,
         },
+        validateStatus: () => true,
       });
+      if (res.status < 200 || res.status >= 300) {
+        this.logger.error(
+          `addTorrent: /torrents/add magnet failed status=${res.status} body=${JSON.stringify(
+            res.data,
+          )}`,
+        );
+      } else {
+        this.logger.debug(
+          `addTorrent: /torrents/add magnet accepted status=${res.status}`,
+        );
+      }
     } else {
       try {
         const fileRes = await axios.get(magnetOrUrl, {
@@ -197,12 +210,24 @@ export class TorrentService {
         form.append('firstLastPiecePriority', 'true');
         form.append('category', category);
 
-        await this.api.post('/torrents/add', form, {
+        const res = await this.api.post('/torrents/add', form, {
           headers: {
             ...form.getHeaders(),
             ...this.authHeaders,
           },
+          validateStatus: () => true,
         });
+        if (res.status < 200 || res.status >= 300) {
+          this.logger.error(
+            `addTorrent: /torrents/add file failed status=${res.status} body=${JSON.stringify(
+              res.data,
+            )}`,
+          );
+        } else {
+          this.logger.debug(
+            `addTorrent: /torrents/add file accepted status=${res.status}`,
+          );
+        }
       } catch (err: any) {
         this.logger.error(
           `Failed to download or upload .torrent from url=${magnetOrUrl}: ${
@@ -510,67 +535,105 @@ export class TorrentService {
     return res.data || [];
   }
 
+  private async evaluatePlayableFile(
+    hash: string,
+  ): Promise<{ ok: boolean; path?: string | null }> {
+    let files: any[] = [];
+    try {
+      files = await this.getFiles(hash);
+    } catch (err: any) {
+      this.logger.debug(
+        `evaluatePlayableFile: hash=${hash} failed to query files: ${
+          err?.message || String(err)
+        }`,
+      );
+      return { ok: false };
+    }
+
+    if (!files || files.length === 0) {
+      this.logger.debug(`evaluatePlayableFile: hash=${hash} no files yet`);
+      return { ok: false };
+    }
+
+    const target = this.selectTargetFile(files);
+    if (!target) {
+      this.logger.debug(
+        `evaluatePlayableFile: hash=${hash} unable to select target`,
+      );
+      return { ok: false };
+    }
+
+    const filePath = path.join(this.moviesPath, target.name);
+    const progress =
+      typeof (target as any).progress === 'number' ? (target as any).progress : 0;
+    const downloadedBytes = Math.floor(progress * target.size);
+
+    let exists = false;
+    try {
+      await fs.promises.access(filePath, fs.constants.R_OK);
+      exists = true;
+    } catch {
+      exists = false;
+    }
+
+    const baseMinSizeBytes = this.baseMinSizeBytes;
+    const effectiveMinSize =
+      typeof target.size === 'number' && target.size > 0
+        ? Math.min(baseMinSizeBytes, target.size)
+        : baseMinSizeBytes;
+
+    // For small/short videos or nearly-complete downloads, allow
+    // playback once we have most of the file, even if we have not
+    // reached the strict byte threshold yet.
+    const enoughForSmallFile =
+      typeof target.size === 'number' &&
+      target.size > 0 &&
+      downloadedBytes >= target.size * 0.95;
+
+    const ok =
+      exists &&
+      (downloadedBytes >= effectiveMinSize || enoughForSmallFile);
+
+    this.logger.debug(
+      `evaluatePlayableFile: hash=${hash} path=${filePath} ` +
+        `exists=${exists} progress=${progress.toFixed(3)} downloaded=${downloadedBytes} ` +
+        `size=${target.size} ok=${ok} minSize=${effectiveMinSize}`,
+    );
+
+    if (!ok) {
+      return { ok: false };
+    }
+
+    return { ok: true, path: filePath };
+  }
+
   // Used by /v1/movies/:id/stream (waits until the torrent has a playable video file).
   async waitForPlayableFile(
     hash: string,
     attempts = 20,
   ): Promise<string | null> {
-    const minSizeBytes = 16 * 1024 * 1024;
     for (let i = 0; i < attempts; i++) {
-      let files: any[] = [];
-      try {
-        files = await this.getFiles(hash);
-      } catch (err: any) {
-        this.logger.debug(
-          `waitForPlayableFile: attempt=${i + 1}/${attempts} hash=${hash} failed to query files: ${
-            err?.message || String(err)
-          }`,
+      const result = await this.evaluatePlayableFile(hash);
+      if (result.ok && result.path) {
+        this.logger.log(
+          `waitForPlayableFile: playable file ready hash=${hash} path=${result.path}`,
         );
-      }
-      if (!files || files.length === 0) {
-        this.logger.debug(
-          `waitForPlayableFile: attempt=${i + 1}/${attempts} hash=${hash} no files yet`,
-        );
-      } else {
-        const target = this.selectTargetFile(files);
-        if (!target) {
-          this.logger.debug(
-            `waitForPlayableFile: attempt=${i + 1}/${attempts} hash=${hash} unable to select target`,
-          );
-        } else {
-          const filePath = path.join(this.moviesPath, target.name);
-          const progress =
-            typeof (target as any).progress === 'number' ? (target as any).progress : 0;
-          const downloadedBytes = Math.floor(progress * target.size);
-          let exists = false;
-          try {
-            await fs.promises.access(filePath, fs.constants.R_OK);
-            exists = true;
-          } catch {
-            exists = false;
-          }
-          const ok = exists && downloadedBytes >= minSizeBytes;
-
-          this.logger.debug(
-            `waitForPlayableFile: attempt=${i + 1}/${attempts} hash=${hash} path=${filePath} ` +
-              `exists=${exists} progress=${progress.toFixed(3)} downloaded=${downloadedBytes} ` +
-              `size=${target.size} ok=${ok} minSize=${minSizeBytes}`,
-          );
-
-          if (ok) {
-            this.logger.log(
-              `waitForPlayableFile: playable file ready hash=${hash} path=${filePath}`,
-            );
-            return filePath;
-          }
-        }
+        return result.path;
       }
       await new Promise((resolve) => setTimeout(resolve, 2000));
     }
     this.logger.warn(
-      `waitForPlayableFile: timed out after ${attempts} attempts hash=${hash} minSize=${minSizeBytes}`,
+      `waitForPlayableFile: timed out after ${attempts} attempts hash=${hash} minSize=${this.baseMinSizeBytes}`,
     );
     return null;
+  }
+
+  // Lightweight readiness probe used by the frontend before attaching
+  // the streaming URL to the <video> element. This avoids hitting the
+  // stream endpoint while the torrent is still spinning up.
+  async probePlayableFile(hash: string): Promise<{ ready: boolean }> {
+    const result = await this.evaluatePlayableFile(hash);
+    return { ready: result.ok };
   }
 
   private selectTargetFile(files: any[]): any | null {

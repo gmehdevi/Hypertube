@@ -13,9 +13,13 @@ export class ActivityController {
   ) {}
 
   @Get('favorites')
-  async favorites(@Query('limit') limit?: string) {
-    const numericLimit = limit ? parseInt(limit, 10) : 50;
-    const statuses = await this.statusService.latestFavorites(numericLimit || 50);
+  async favorites(@Query('limit') limit?: string, @Query('page') page?: string) {
+    const numericLimit = limit ? Number.parseInt(limit, 10) : 50;
+    const numericPage = page ? Number.parseInt(page, 10) : 1;
+    const statuses = await this.statusService.latestFavorites(
+      numericLimit || 50,
+      numericPage || 1,
+    );
 
     const items = await Promise.all(
       statuses.map(async (status) => {

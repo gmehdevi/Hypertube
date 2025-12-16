@@ -36,6 +36,10 @@ export const validationSchema = Joi.object({
   OMDB_API_KEY: Joi.string().allow(''),
   OPEN_SUBTITLES_API_KEY: Joi.string().allow(''),
 
+  TMDB_ACCESS_TOKEN: Joi.string().allow(''),
+  ENABLE_TMDB: Joi.boolean().optional(),
+  ENABLE_TORRENTSEARCH: Joi.boolean().optional(),
+
   YTS_BASE_URL: Joi.string().uri().allow(''),
   QBITTORRENT_HOST: Joi.string().allow(''),
   QBITTORRENT_PORT: Joi.number().allow(null),
