@@ -138,17 +138,14 @@ const activeSubtitleTrack = computed(() =>
   subtitleTracks.value.find((t) => t.id === selectedSubtitleId.value) || null,
 );
 
+// Subtitle selector items: only actual tracks. We no longer expose a
+// synthetic "none" option; instead, subtitles are simply disabled by
+// default (no track selected) until the user picks one.
 const subtitleOptions = computed(() =>
-  [
-    {
-      value: null,
-      label: t('movie.subtitlesNone'),
-    },
-    ...subtitleTracks.value.map((track) => ({
-      value: track.id,
-      label: track.label || track.lang.toUpperCase(),
-    })),
-  ],
+  subtitleTracks.value.map((track) => ({
+    value: track.id,
+    label: track.label || track.lang.toUpperCase(),
+  })),
 );
 
 const torrentOptions = computed(() => {
@@ -525,6 +522,19 @@ const refreshSubtitlesOnce = async () => {
     params: { lang: i18n.global.locale.value },
   });
   subtitleTracks.value = tracks || [];
+  // On a fresh subtitle list (new movie or language), automatically
+  // select the first/best track when available so that subtitles are
+  // enabled out of the box. When no tracks exist, keep subtitles
+  // disabled.
+  if (subtitleTracks.value.length > 0) {
+    const first = subtitleTracks.value[0];
+    selectedSubtitleId.value = first.id;
+    selectedSubtitleLang.value = first.lang;
+  } else {
+    selectedSubtitleId.value = null;
+    selectedSubtitleLang.value = null;
+  }
+  applySelectedSubtitle();
 };
 
 watch(selectedSubtitleId, () => {

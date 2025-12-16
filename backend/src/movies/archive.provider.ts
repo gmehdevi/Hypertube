@@ -254,15 +254,27 @@ async function runArchiveQuery(
   try {
     const q = buildQuery(term, opts);
 
-    let sortField = 'downloads';
-    if (opts.sortBy === 'title') {
-      sortField = 'titleSorter';
-    } else if (opts.sortBy === 'year') {
-      sortField = 'year';
-    } else if (opts.sortBy === 'rating') {
-      sortField = 'avg_rating';
+    // By default (when no sortBy is provided), we order Internet
+    // Archive results by downloads in descending order to surface the
+    // most popular entries first. When an explicit sortBy is set by
+    // the caller, we honour the requested field and order.
+    let sortField: string;
+    let direction: 'asc' | 'desc';
+
+    if (!opts.sortBy) {
+      sortField = 'downloads';
+      direction = 'desc';
+    } else {
+      sortField = 'downloads';
+      if (opts.sortBy === 'title') {
+        sortField = 'titleSorter';
+      } else if (opts.sortBy === 'year') {
+        sortField = 'year';
+      } else if (opts.sortBy === 'rating') {
+        sortField = 'avg_rating';
+      }
+      direction = opts.order?.toUpperCase() === 'DESC' ? 'desc' : 'asc';
     }
-    const direction = opts.order?.toUpperCase() === 'DESC' ? 'desc' : 'asc';
 
     const fetchDocs = async (queryString: string) => {
       const { data } = await axios.get(ADVANCED_SEARCH_URL, {

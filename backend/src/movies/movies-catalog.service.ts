@@ -116,6 +116,22 @@ export class MoviesCatalogService {
     query?: QueryMoviesDto,
   ): Promise<Movie[]> {
     if (!this.useArchiveCatalog) return [];
+
+    // For Internet Archive, when the caller has not explicitly chosen
+    // a sort order (the default "Sort by name, ascending" coming from
+    // the UI), prefer a popularity-oriented order based on downloads
+    // instead of alphabetical sorting. This matches the subject's
+    // requirement that, when no search has been performed, the app
+    // displays the most popular videos according to a criterion of
+    // our choice (downloads, peers, seeders, etc.).
+    const hasExplicitSort =
+      !!query &&
+      ((query.sortBy && query.sortBy !== 'title') ||
+        (query.sortBy === 'title' && query.order && query.order !== 'ASC'));
+
+    const sortBy = hasExplicitSort ? query?.sortBy : undefined;
+    const order = hasExplicitSort ? query?.order : undefined;
+
     const docs = await popularArchiveDocs({
       page,
       rows: limit,
@@ -123,8 +139,8 @@ export class MoviesCatalogService {
       minYear: query?.minYear,
       maxYear: query?.maxYear,
       genre: query?.genre,
-      sortBy: query?.sortBy,
-      order: query?.order,
+      sortBy,
+      order,
       lang: query?.lang,
       requireTorrent: true,
     });
