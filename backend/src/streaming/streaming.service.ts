@@ -406,12 +406,10 @@ export class StreamingService {
 		ffmpeg.stderr.on('data', (data) => {
 			const message = data.toString();
 			if (!message.includes('frame=') && !message.includes('time=')) {
-				this.logger.debug(`ffmpeg[hls ${key}]: ${message}`);
 			}
 		});
 
 		ffmpeg.on('close', (code) => {
-			this.logger.debug(`ffmpeg[hls ${key}] exited with code=${code}`);
 			this.hlsSessions.delete(key);
 			fs.promises.rm(dir, { recursive: true, force: true }).catch(() => { });
 		});
