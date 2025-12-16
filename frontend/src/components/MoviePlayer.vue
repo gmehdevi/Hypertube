@@ -10,7 +10,6 @@
         @loadedmetadata="onVideoReady"
         @error="onVideoError"
       >
-        <source :src="streamUrl" type="video/mp4" />
         <track
           v-if="activeSubtitleTrack"
           :key="activeSubtitleTrack.id"
@@ -72,11 +71,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch, nextTick } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { MovieDetail, UserMovieStatus, SubtitleTrack } from '@hypertube/shared/types';
 import { i18n } from '../i18n';
 import { useApi } from '../composables/useApi';
+import Hls from 'hls.js';
 
 const props = defineProps<{
   movieId: string;
@@ -89,6 +89,7 @@ const emit = defineEmits<{
 }>();
 
 const streamUrl = ref<string | null>(null);
+const hlsInstance = ref<Hls | null>(null);
 const selectedTorrentIndex = ref<number | null>(null);
 const selectedSubtitleLang = ref<string | null>(null);
 const selectedSubtitleId = ref<string | null>(null);
@@ -158,7 +159,7 @@ const buildStreamUrl = () => {
   if (selectedTorrentIndex.value != null) {
     params.set('torrentIndex', String(selectedTorrentIndex.value));
   }
-  return `${streamBase.value}?${params.toString()}`;
+  return `${streamBase.value}.m3u8?${params.toString()}`;
 };
 
 const startTorrentActivity = async () => {
@@ -194,6 +195,18 @@ const stopVideoPlayback = () => {
   if (!el) return;
   try {
     el.pause();
+  } catch {
+    // ignore cleanup errors
+  }
+
+  if (hlsInstance.value) {
+    hlsInstance.value.destroy();
+    hlsInstance.value = null;
+  }
+
+  try {
+    el.removeAttribute('src');
+    el.load();
   } catch {
     // ignore cleanup errors
   }
@@ -236,6 +249,43 @@ const applySelectedSubtitle = () => {
 
 const onVideoReady = () => {
   applySelectedSubtitle();
+};
+
+const attachStream = () => {
+  const el = videoEl.value;
+  if (!el || !streamUrl.value) return;
+
+  const src = streamUrl.value;
+
+  if (el.canPlayType('application/vnd.apple.mpegurl')) {
+    if (hlsInstance.value) {
+      hlsInstance.value.destroy();
+      hlsInstance.value = null;
+    }
+    el.src = src;
+    el.load();
+    return;
+  }
+
+  if (Hls.isSupported()) {
+    if (hlsInstance.value) {
+      hlsInstance.value.destroy();
+    }
+    const hls = new Hls({ lowLatencyMode: true, enableWorker: true });
+    hls.loadSource(src);
+    hls.attachMedia(el);
+    hls.on(Hls.Events.ERROR, (_, data) => {
+      if (data?.fatal) {
+        streamError.value = t('movie.streamFailed');
+        emit('streamError', streamError.value);
+      }
+    });
+    hlsInstance.value = hls;
+    return;
+  }
+
+  streamError.value = t('movie.streamFailed');
+  emit('streamError', streamError.value);
 };
 
 const onVideoError = (event: Event) => {
@@ -328,6 +378,38 @@ watch(
     streamUrl.value = buildStreamUrl();
   },
 );
+
+watch(streamUrl, async (url) => {
+  if (url) {
+    await nextTick();
+    attachStream();
+  }
+});
+
+// Si le token arrive après le choix du torrent, relancer l'init du stream HLS
+watch(authToken, async (token) => {
+  if (!token) return;
+  if (selectedTorrentIndex.value == null) return;
+
+  // Si aucune URL active, relance la création et l'attachement
+  if (!streamUrl.value) {
+    try {
+      await stopTorrentActivity();
+    } catch {
+      // ignore
+    }
+    try {
+      await startTorrentActivity();
+    } catch {
+      // ignore
+    }
+    streamUrl.value = buildStreamUrl();
+    if (streamUrl.value) {
+      await nextTick();
+      attachStream();
+    }
+  }
+});
 
 onMounted(() => {
   refreshSubtitlesOnce().catch(() => {});

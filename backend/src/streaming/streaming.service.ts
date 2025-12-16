@@ -5,16 +5,34 @@ import { TorrentService } from '../torrent/torrent.service';
 import { SubtitlesService } from '../subtitles/subtitles.service';
 import * as fs from 'fs';
 import * as path from 'path';
-import { spawn } from 'child_process';
+import { spawn, ChildProcessWithoutNullStreams } from 'child_process';
+
+type HlsSession = {
+	key: string;
+	filePath: string;
+	dir: string;
+	manifestPath: string;
+	ffmpeg: ChildProcessWithoutNullStreams;
+	lastAccess: number;
+};
+
+const HLS_SESSION_TTL_MS = 2 * 60 * 1000; // 2 minutes of inactivity
 
 @Injectable()
 export class StreamingService {
 	private readonly logger = new Logger(StreamingService.name);
+	private readonly hlsSessions = new Map<string, HlsSession>();
 
 	constructor(
 		private readonly torrentService: TorrentService,
 		private readonly subs: SubtitlesService,
 	) { }
+
+	private cleanupTimer = setInterval(() => {
+		this.cleanupStaleHlsSessions().catch((err) =>
+			this.logger.debug(`cleanupStaleHlsSessions error: ${err?.message || err}`),
+		);
+	}, 60_000);
 
 
 	// Let Movie and Torrent Service handle source selection and
@@ -69,6 +87,98 @@ export class StreamingService {
 
 		// Streamer directement le fichier avec Range support complet
 		return this.streamFromFile(filePath, res, range);
+	}
+
+	async streamHlsManifest(
+		movie: Movie,
+		res: Response,
+		preferredLang?: string,
+		torrentHash?: string,
+		torrentIndex?: number,
+		authToken?: string,
+	) {
+		if (!torrentHash) {
+			this.logger.debug(
+				`streamHlsManifest: no active torrent for movie=${movie.id}`,
+			);
+			return res.status(204).end();
+		}
+
+		try {
+			const filePath = await this.torrentService.waitForPlayableFile(torrentHash, 10);
+			if (!filePath) {
+				throw new HttpException(
+					'Torrent is still starting or has no playable video file yet. Please wait a bit and try again.',
+					HttpStatus.SERVICE_UNAVAILABLE,
+				);
+			}
+
+			const sessionKey = `${movie.id}-${torrentHash}`;
+			const session = await this.ensureHlsSession(sessionKey, filePath);
+			await this.waitForFile(session.manifestPath, 15_000);
+
+			const raw = await fs.promises.readFile(session.manifestPath, 'utf8');
+			const qs = new URLSearchParams();
+			if (authToken) qs.set('token', authToken);
+			if (typeof torrentIndex === 'number') qs.set('torrentIndex', String(torrentIndex));
+			const querySuffix = qs.toString();
+			const manifest = querySuffix
+				? raw.replace(/^(.*segment_\d+\.ts)$/gm, `$1?${querySuffix}`)
+				: raw;
+
+			res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+			res.setHeader('Cache-Control', 'no-cache');
+			res.status(200).send(manifest);
+
+			session.lastAccess = Date.now();
+		} catch (err: any) {
+			this.logger.error(
+				`streamHlsManifest failed movie=${movie.id} hash=${torrentHash}: ${err?.message || err}`,
+			);
+			if (!res.headersSent) {
+				res.status(500).send('HLS manifest error');
+			}
+		}
+	}
+
+	async streamHlsSegment(
+		movie: Movie,
+		segmentName: string,
+		res: Response,
+		preferredLang?: string,
+		torrentHash?: string,
+	) {
+		if (!torrentHash) {
+			this.logger.debug(
+				`streamHlsSegment: no active torrent for movie=${movie.id} segment=${segmentName}`,
+			);
+			return res.status(404).end();
+		}
+
+		try {
+			const filePath = await this.torrentService.waitForPlayableFile(torrentHash, 10);
+			if (!filePath) {
+				return res.status(404).end();
+			}
+
+			const sessionKey = `${movie.id}-${torrentHash}`;
+			const session = await this.ensureHlsSession(sessionKey, filePath);
+			const segmentPath = path.join(session.dir, segmentName);
+
+			const stat = await fs.promises.stat(segmentPath);
+			res.writeHead(200, {
+				'Content-Type': 'video/mp2t',
+				'Content-Length': stat.size,
+				'Cache-Control': 'no-cache',
+			});
+			fs.createReadStream(segmentPath).pipe(res);
+			session.lastAccess = Date.now();
+		} catch (err: any) {
+			this.logger.debug(
+				`streamHlsSegment: segment not ready segment=${segmentName} err=${err?.message || err}`,
+			);
+			if (!res.headersSent) res.status(404).end();
+		}
 	}
 
 	private needsConversion(filePath: string): boolean {
@@ -238,6 +348,94 @@ export class StreamingService {
 			killedByClient = true;
 			ffmpeg.kill('SIGKILL');
 		});
+	}
+
+	private async ensureHlsSession(key: string, filePath: string): Promise<HlsSession> {
+		const existing = this.hlsSessions.get(key);
+		if (existing) {
+			existing.lastAccess = Date.now();
+			return existing;
+		}
+
+		const root = path.join(process.cwd(), 'tmp', 'hls');
+		const dir = path.join(root, key);
+		await fs.promises.rm(dir, { recursive: true, force: true });
+		await fs.promises.mkdir(dir, { recursive: true });
+		const manifestPath = path.join(dir, 'index.m3u8');
+
+		const args = [
+			'-i', filePath,
+			'-preset', 'ultrafast',
+			'-c:v', 'libx264',
+			'-c:a', 'aac',
+			'-b:a', '128k',
+			'-hls_time', '4',
+			'-hls_list_size', '0',
+			'-hls_flags', 'delete_segments+append_list+independent_segments',
+			'-hls_base_url', 'stream/',
+			'-hls_segment_filename', path.join(dir, 'segment_%05d.ts'),
+			manifestPath,
+		];
+
+		this.logger.log(`Starting HLS pipeline key=${key} input=${filePath}`);
+		const ffmpeg = spawn('ffmpeg', args);
+
+		ffmpeg.stderr.on('data', (data) => {
+			const message = data.toString();
+			if (!message.includes('frame=') && !message.includes('time=')) {
+				this.logger.debug(`ffmpeg[hls ${key}]: ${message}`);
+			}
+		});
+
+		ffmpeg.on('close', (code) => {
+			this.logger.debug(`ffmpeg[hls ${key}] exited with code=${code}`);
+			this.hlsSessions.delete(key);
+			fs.promises.rm(dir, { recursive: true, force: true }).catch(() => { });
+		});
+
+		const session: HlsSession = {
+			key,
+			filePath,
+			dir,
+			manifestPath,
+			ffmpeg,
+			lastAccess: Date.now(),
+		};
+
+		this.hlsSessions.set(key, session);
+		return session;
+	}
+
+	private async cleanupStaleHlsSessions() {
+		const now = Date.now();
+		for (const [key, session] of this.hlsSessions.entries()) {
+			if (now - session.lastAccess < HLS_SESSION_TTL_MS) continue;
+			this.logger.debug(`Cleaning stale HLS session key=${key}`);
+			try {
+				session.ffmpeg.kill('SIGKILL');
+			} catch {
+				// ignore
+			}
+			this.hlsSessions.delete(key);
+			try {
+				await fs.promises.rm(session.dir, { recursive: true, force: true });
+			} catch {
+				// ignore cleanup errors
+			}
+		}
+	}
+
+	private async waitForFile(target: string, timeoutMs = 5_000) {
+		const start = Date.now();
+		while (Date.now() - start < timeoutMs) {
+			try {
+				await fs.promises.access(target, fs.constants.R_OK);
+				return;
+			} catch {
+				await new Promise((r) => setTimeout(r, 150));
+			}
+		}
+		throw new Error(`File not ready within ${timeoutMs}ms: ${target}`);
 	}
 
 	private getContentType(filePath: string) {
