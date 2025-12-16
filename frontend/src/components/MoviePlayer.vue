@@ -391,6 +391,13 @@ const startStreamingForSelectedTorrent = async () => {
     return;
   }
 
+  if (!authToken.value) {
+    // Attendre que le token arrive (watcher authToken relancera l'init)
+    streamError.value = null;
+    emit('streamError', null);
+    return;
+  }
+
   try {
     await startTorrentActivity();
   } catch {
@@ -468,34 +475,6 @@ watch(
     if (!hasInitializedTorrent.value) return;
     if (newIndex === oldIndex) return;
     startStreamingForSelectedTorrent().catch(() => {});
-  },
-);
-
-watch(streamUrl, async (url) => {
-  if (url) {
-    await nextTick();
-    attachStream();
-  }
-});
-
-// Si le token arrive après le choix du torrent, relancer l'init du stream HLS
-watch(authToken, async (token) => {
-  if (!token) return;
-  if (selectedTorrentIndex.value == null) return;
-
-  // Si aucune URL active, relance la création et l'attachement
-  if (!streamUrl.value) {
-    try {
-      await stopTorrentActivity();
-    } catch {
-      // ignore
-    }
-    try {
-      await startTorrentActivity();
-    } catch {
-      // ignore
-    }
-    streamUrl.value = buildStreamUrl();
   },
 );
 

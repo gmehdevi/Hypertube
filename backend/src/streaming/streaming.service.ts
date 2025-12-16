@@ -131,6 +131,13 @@ export class StreamingService {
 			const sessionKey = `${movie.id}-${torrentHash}`;
 			const session = await this.ensureHlsSession(sessionKey, filePath);
 			await this.waitForFile(session.manifestPath, 15_000);
+			// Ensure the first segment exists before serving the manifest to reduce initial 404s.
+			const firstSegment = path.join(session.dir, 'segment_00000.ts');
+			try {
+				await this.waitForFile(firstSegment, 15_000);
+			} catch {
+				// If the first segment is still not ready, continue; segment handler also waits.
+			}
 
 			const raw = await fs.promises.readFile(session.manifestPath, 'utf8');
 			const qs = new URLSearchParams();
@@ -179,6 +186,7 @@ export class StreamingService {
 			const sessionKey = `${movie.id}-${torrentHash}`;
 			const session = await this.ensureHlsSession(sessionKey, filePath);
 			const segmentPath = path.join(session.dir, segmentName);
+			await this.waitForFile(segmentPath, 15_000);
 
 			const stat = await fs.promises.stat(segmentPath);
 			res.writeHead(200, {
@@ -440,7 +448,7 @@ export class StreamingService {
 		}
 	}
 
-	private async waitForFile(target: string, timeoutMs = 5_000) {
+	private async waitForFile(target: string, timeoutMs = 20_000) {
 		const start = Date.now();
 		while (Date.now() - start < timeoutMs) {
 			try {

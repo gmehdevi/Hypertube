@@ -53,6 +53,22 @@ export class MoviesController {
 	}
 
 	@UseGuards(JwtAuthGuard)
+	@Get(':id/stream/check')
+	streamCheck(
+		@Param('id') id: string,
+		@Query('lang') lang: string,
+		@Query('torrentIndex') torrentIndex?: string,
+		@CurrentUser() user?: User,
+	) {
+		const index =
+			typeof torrentIndex === 'string' && torrentIndex !== ''
+				? Number.parseInt(torrentIndex, 10)
+				: undefined;
+
+		return this.moviesService.streamCheck(id, user?.id, lang || user?.preferredLanguage, index);
+	}
+
+	@UseGuards(JwtAuthGuard)
 	@Get(':id/stream/:segment')
 	streamHlsSegment(
 		@Param('id') id: string,
