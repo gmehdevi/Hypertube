@@ -45,7 +45,7 @@ export class MovieTorrentsService {
 		);
 		if (this.torrentSources.includes('torrentsearch')) {
 			try {
-				const preferredProviders = ['Yts', '1337x', 'ThePirateBay'];
+				const preferredProviders = ['Yts', '1337x', 'ThePirateBay', 'oxtorrent', 'ygg'];
 				const enabled: string[] = [];
 				for (const name of preferredProviders) {
 					if (!TorrentSearchApi.isProviderActive(name)) {

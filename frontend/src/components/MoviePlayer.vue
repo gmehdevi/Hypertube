@@ -3,6 +3,7 @@
     <template v-if="streamUrl">
       <video
         ref="videoEl"
+        :src="streamUrl"
         controls
         preload="metadata"
         class="w-100 h-100"
@@ -103,6 +104,7 @@ const activeTorrentHash = ref<string | null>(null);
 const streamError = ref<string | null>(null);
 const hasInitializedTorrent = ref(false);
 const noTorrentSources = ref(false);
+const hasAppliedResume = ref(false);
 
 const { request, api, authToken } = useApi();
 const { t } = useI18n();
@@ -283,6 +285,44 @@ const onProgress = async (event: Event) => {
   applyStatusUpdate(status);
 };
 
+const computeInitialResumeSeconds = (): number => {
+  const status = (props.movie as any).userStatus as UserMovieStatus | undefined;
+  if (!status?.progressSeconds || status.progressSeconds <= 0) {
+    return 0;
+  }
+  const totalSeconds =
+    props.movie.durationSeconds ??
+    (typeof props.movie.runtimeMinutes === 'number' && props.movie.runtimeMinutes > 0
+      ? props.movie.runtimeMinutes * 60
+      : null);
+  if (totalSeconds && status.progressSeconds >= totalSeconds * 0.95) {
+    // If progress is effectively at the end, start from the beginning.
+    return 0;
+  }
+  return status.progressSeconds;
+};
+
+const applyResumePlayback = () => {
+  const el = videoEl.value;
+  if (!el || hasAppliedResume.value) return;
+  const resumeAt = computeInitialResumeSeconds();
+  if (!resumeAt || !Number.isFinite(resumeAt) || resumeAt <= 0) return;
+
+  const duration = el.duration;
+  if (duration && !Number.isNaN(duration) && duration > 0) {
+    if (resumeAt >= duration * 0.95) {
+      return;
+    }
+  }
+
+  try {
+    el.currentTime = resumeAt;
+    hasAppliedResume.value = true;
+  } catch {
+    // ignore seek errors
+  }
+};
+
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const waitForStreamReady = async (): Promise<boolean> => {
@@ -326,6 +366,7 @@ const applySelectedSubtitle = () => {
 };
 
 const onVideoReady = () => {
+  applyResumePlayback();
   applySelectedSubtitle();
 };
 
