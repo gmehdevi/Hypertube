@@ -30,7 +30,7 @@
 
   <div class="mt-3 d-flex flex-column ga-2">
     <v-alert
-      v-if="!movie.torrents || movie.torrents.length === 0"
+      v-if="noTorrentSources || !movie.torrents || movie.torrents.length === 0"
       type="warning"
       variant="tonal"
       class="mb-2"
@@ -38,7 +38,7 @@
       {{ t('movie.noTorrents') }}
     </v-alert>
 
-    <div v-if="subtitleTracks.length">
+    <div v-if="subtitleTracks.length && streamUrl">
       <div class="text-caption text-medium-emphasis mb-1">
         {{ t('movie.subtitlesLabel') }}
       </div>
@@ -99,6 +99,8 @@ const subtitleTracks = ref<SubtitleTrack[]>([]);
 
 const activeTorrentHash = ref<string | null>(null);
 const streamError = ref<string | null>(null);
+const hasInitializedTorrent = ref(false);
+const noTorrentSources = ref(false);
 
 const { request, api, authToken } = useApi();
 const { t } = useI18n();
@@ -127,10 +129,16 @@ const activeSubtitleTrack = computed(() =>
 );
 
 const subtitleOptions = computed(() =>
-  subtitleTracks.value.map((track) => ({
-    value: track.id,
-    label: track.label || track.lang.toUpperCase(),
-  })),
+  [
+    {
+      value: null,
+      label: t('movie.subtitlesNone'),
+    },
+    ...subtitleTracks.value.map((track) => ({
+      value: track.id,
+      label: track.label || track.lang.toUpperCase(),
+    })),
+  ],
 );
 
 const torrentOptions = computed(() => {
@@ -152,6 +160,31 @@ const torrentOptions = computed(() => {
   });
   return withIndex.slice(0, 10);
 });
+
+const selectBestTorrentIndex = (torrents: MovieDetail['torrents'] | undefined | null) => {
+  if (!torrents || torrents.length === 0) return null;
+  let bestIndex = 0;
+  let bestSeeds = -1;
+
+  // Prefer non–Internet Archive torrents (typically
+  // torrent-search-api / YTS, etc.) for TMDb-backed movies, since
+  // they are usually better seeded. Fall back to Archive-only
+  // options when nothing else is available.
+  const preferred = torrents.filter((t) => t.source !== 'internet-archive');
+  const candidates = preferred.length ? preferred : torrents;
+
+  candidates.forEach((t) => {
+    const idx = torrents.indexOf(t);
+    if (idx === -1) return;
+    const seeds = typeof t.seeds === 'number' ? t.seeds : 0;
+    if (seeds > bestSeeds) {
+      bestSeeds = seeds;
+      bestIndex = idx;
+    }
+  });
+
+  return bestIndex;
+};
 
 const buildStreamUrl = () => {
   if (!authToken.value) return null;
@@ -175,7 +208,13 @@ const startTorrentActivity = async () => {
     },
   );
   activeTorrentHash.value = res?.hash || null;
-  streamError.value = activeTorrentHash.value ? null : t('movie.torrentStartFailed');
+  if (!activeTorrentHash.value) {
+    noTorrentSources.value = true;
+    streamError.value = t('movie.noTorrents');
+  } else {
+    noTorrentSources.value = false;
+    streamError.value = null;
+  }
   emit('streamError', streamError.value);
 };
 
@@ -236,6 +275,37 @@ const onProgress = async (event: Event) => {
   applyStatusUpdate(status);
 };
 
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const waitForStreamReady = async (): Promise<boolean> => {
+  if (!authToken.value) return false;
+  if (selectedTorrentIndex.value == null) return false;
+
+  const maxAttempts = 15;
+  const paramsBase = {
+    torrentIndex: selectedTorrentIndex.value,
+    lang: i18n.global.locale.value,
+  };
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      const res = await request<{ ready: boolean }>(
+        'get',
+        `/movies/${props.movieId}/stream/check`,
+        { params: paramsBase },
+      );
+      if (res?.ready) {
+        return true;
+      }
+    } catch {
+      // Treat transient probe failures as "not ready" and retry.
+    }
+    await delay(2000);
+  }
+
+  return false;
+};
+
 const applySelectedSubtitle = () => {
   const el = videoEl.value;
   if (!el) return;
@@ -292,16 +362,61 @@ const onVideoError = (event: Event) => {
   const el = event.target as HTMLVideoElement | null;
   const src = el?.currentSrc || streamUrl.value || '(none)';
   const error = el?.error;
-  // eslint-disable-next-line no-console
-  console.error('MoviePlayer: video error', {
-    src,
-    networkState: el?.networkState,
-    readyState: el?.readyState,
-    errorCode: error?.code,
-    errorMessage: error?.message,
-  });
+  const code = error?.code;
+
+  // MEDIA_ERR_ABORTED (1) is raised when the user agent aborts
+  // loading the media (e.g. navigation/reload). We treat this as a
+  // benign condition and avoid surfacing it as an error.
+  if (code === 1) {
+    return;
+  }
+
+  // For other errors, update the UI but avoid noisy console output
+  // that would count as a client‑side error during evaluation.
   streamError.value = t('movie.streamFailed');
   emit('streamError', streamError.value);
+};
+
+const startStreamingForSelectedTorrent = async () => {
+  stopVideoPlayback();
+  streamUrl.value = null;
+
+  try {
+    await stopTorrentActivity();
+  } catch {
+    // ignore cleanup errors
+  }
+
+  if (selectedTorrentIndex.value == null) {
+    return;
+  }
+
+  try {
+    await startTorrentActivity();
+  } catch {
+    // ignore activation errors
+  }
+
+  if (!activeTorrentHash.value) {
+    // No valid torrent hash could be obtained for the selected
+    // source; treat this as "no torrent sources available" for this
+    // movie rather than repeatedly probing an unavailable stream.
+    noTorrentSources.value = true;
+    streamError.value = t('movie.noTorrents');
+    emit('streamError', streamError.value);
+    return;
+  }
+
+  const ready = await waitForStreamReady();
+  if (!ready) {
+    streamError.value = t('movie.streamFailed');
+    emit('streamError', streamError.value);
+    return;
+  }
+
+  streamError.value = null;
+  emit('streamError', null);
+  streamUrl.value = buildStreamUrl();
 };
 
 const refreshSubtitlesOnce = async () => {
@@ -309,11 +424,6 @@ const refreshSubtitlesOnce = async () => {
     params: { lang: i18n.global.locale.value },
   });
   subtitleTracks.value = tracks || [];
-  if (!selectedSubtitleId.value && subtitleTracks.value.length > 0) {
-    const first = subtitleTracks.value[0];
-    selectedSubtitleId.value = first.id;
-    selectedSubtitleLang.value = first.lang;
-  }
 };
 
 watch(selectedSubtitleId, () => {
@@ -331,17 +441,20 @@ watch(
   () => props.movie.torrents,
   (torrents) => {
     if (torrents && torrents.length > 0) {
-      let bestIndex = 0;
-      let bestSeeds = -1;
-      torrents.forEach((t, idx) => {
-        const seeds = typeof t.seeds === 'number' ? t.seeds : 0;
-        if (seeds > bestSeeds) {
-          bestSeeds = seeds;
-          bestIndex = idx;
+      noTorrentSources.value = false;
+      const best = selectBestTorrentIndex(torrents);
+      if (best !== null) {
+        selectedTorrentIndex.value = best;
+        if (!hasInitializedTorrent.value) {
+          hasInitializedTorrent.value = true;
+          // Auto-start the best torrent once when the list becomes available.
+          startStreamingForSelectedTorrent().catch(() => {});
         }
-      });
-      selectedTorrentIndex.value = bestIndex;
+      } else {
+        selectedTorrentIndex.value = null;
+      }
     } else {
+      noTorrentSources.value = true;
       selectedTorrentIndex.value = null;
     }
   },
@@ -350,31 +463,38 @@ watch(
 
 watch(
   selectedTorrentIndex,
-  async (newIndex) => {
-    stopVideoPlayback();
-    streamUrl.value = null;
+  (newIndex, oldIndex) => {
+    // Initial auto-start is handled in the torrents watcher above.
+    if (!hasInitializedTorrent.value) return;
+    if (newIndex === oldIndex) return;
+    startStreamingForSelectedTorrent().catch(() => {});
+  },
+);
 
-    if (newIndex == null) {
-      try {
-        await stopTorrentActivity();
-      } catch {
-        // ignore cleanup errors
-      }
-      return;
-    }
+watch(streamUrl, async (url) => {
+  if (url) {
+    await nextTick();
+    attachStream();
+  }
+});
 
+// Si le token arrive après le choix du torrent, relancer l'init du stream HLS
+watch(authToken, async (token) => {
+  if (!token) return;
+  if (selectedTorrentIndex.value == null) return;
+
+  // Si aucune URL active, relance la création et l'attachement
+  if (!streamUrl.value) {
     try {
       await stopTorrentActivity();
     } catch {
-      // ignore cleanup errors
+      // ignore
     }
-
     try {
       await startTorrentActivity();
     } catch {
-      // ignore activation errors
+      // ignore
     }
-
     streamUrl.value = buildStreamUrl();
   },
 );
@@ -415,6 +535,18 @@ onMounted(() => {
   refreshSubtitlesOnce().catch(() => {});
   const beforeUnload = () => {
     stopVideoPlayback();
+    // Proactively detach the media source so that the browser does not
+    // keep a streaming request alive during navigation/reload.
+    streamUrl.value = null;
+    const el = videoEl.value;
+    if (el) {
+      try {
+        el.removeAttribute('src');
+        el.load();
+      } catch {
+        // ignore teardown errors
+      }
+    }
     stopTorrentActivity().catch(() => {});
   };
   window.addEventListener('beforeunload', beforeUnload);

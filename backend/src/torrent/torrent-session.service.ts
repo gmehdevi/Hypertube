@@ -33,6 +33,9 @@ export class TorrentSessionService {
     );
     const hash = await this.torrents.addTorrent(magnetOrUrl);
     if (!hash) {
+      this.logger.error(
+        `activateForUser: addTorrent returned null for movieId=${movieId} userId=${userId}`,
+      );
       throw new Error('Unable to determine torrent hash when activating activity');
     }
 

@@ -14,9 +14,10 @@ export class CommentsController {
   constructor(private readonly commentsService: CommentsService) {}
 
   @Get('comments')
-  findLatest(@Query('limit') limit?: string) {
-    const numericLimit = limit ? parseInt(limit, 10) : undefined;
-    return this.commentsService.findLatest(numericLimit || 50);
+  findLatest(@Query('limit') limit?: string, @Query('page') page?: string) {
+    const numericLimit = limit ? Number.parseInt(limit, 10) : undefined;
+    const numericPage = page ? Number.parseInt(page, 10) : undefined;
+    return this.commentsService.findLatest(numericLimit || 50, numericPage || 1);
   }
 
   @Get('comments/:id')

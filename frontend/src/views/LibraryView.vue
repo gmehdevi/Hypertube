@@ -4,10 +4,17 @@
       <v-card-text class="d-flex flex-column ga-3">
         <div class="d-flex ga-2 flex-wrap align-center justify-space-between w-100">
           <div class="d-flex ga-2 flex-wrap align-center">
-            <v-btn-toggle v-model="provider" density="comfortable">
+            <v-btn-toggle
+              v-if="tmdbEnabled"
+              v-model="provider"
+              density="comfortable"
+            >
               <v-btn value="tmdb" size="small">TMDb</v-btn>
               <v-btn value="archive" size="small">Internet Archive</v-btn>
             </v-btn-toggle>
+            <span v-else class="text-body-2 text-medium-emphasis">
+              Internet Archive
+            </span>
           </div>
           <div class="d-flex ga-2 flex-wrap">
             <v-btn color="primary" prepend-icon="mdi-refresh" @click="reload" :loading="loading">
@@ -166,7 +173,9 @@ let observer: IntersectionObserver | null = null;
 let reloadTimeout: number | null = null;
 let lastRequestId = 0;
 
-const provider = ref<'tmdb' | 'archive'>('tmdb');
+const tmdbEnabled = import.meta.env.VITE_ENABLE_TMDB !== 'false';
+
+const provider = ref<'tmdb' | 'archive'>(tmdbEnabled ? 'tmdb' : 'archive');
 const sortBy = ref<'title' | 'year' | 'rating'>('title');
 const sortOrder = ref<'ASC' | 'DESC'>('ASC');
 const minRating = ref(0);
@@ -198,7 +207,7 @@ const loadMovies = async (append = false, ignoreLoading = false) => {
       search: search.value || undefined,
       page: page.value,
       lang: i18n.global.locale.value,
-      source: provider.value,
+      source: tmdbEnabled ? provider.value : 'archive',
       sortBy: sortBy.value,
       order: sortOrder.value,
       minRating: provider.value === 'archive' ? undefined : minRating.value || undefined,
@@ -294,7 +303,7 @@ watch(
 );
 
 const resetFilters = () => {
-  provider.value = 'tmdb';
+  provider.value = tmdbEnabled ? 'tmdb' : 'archive';
   search.value = '';
   sortBy.value = 'title';
   sortOrder.value = 'ASC';

@@ -1,5 +1,8 @@
 import { Injectable, Logger, HttpException, HttpStatus } from '@nestjs/common';
 import { Response } from 'express';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { isUUID } from 'class-validator';
 import { Movie } from '../movies/entities/movie.entity';
 import { TorrentService } from '../torrent/torrent.service';
 import { SubtitlesService } from '../subtitles/subtitles.service';
@@ -26,6 +29,8 @@ export class StreamingService {
 	constructor(
 		private readonly torrentService: TorrentService,
 		private readonly subs: SubtitlesService,
+		@InjectRepository(Movie)
+		private readonly movieRepository: Repository<Movie>,
 	) { }
 
 	private cleanupTimer = setInterval(() => {
@@ -43,11 +48,12 @@ export class StreamingService {
 		range?: string,
 		preferredLang?: string,
 		torrentHash?: string,
+		startAtSeconds?: number,// playback
 	) {
 		this.logger.log(
 			`Streaming requested movie=${movie.id} title="${movie.title}" ` +
 			`torrents=${movie.torrents?.length || 0} range=${range || 'full'} ` +
-			`hash=${torrentHash || 'n/a'}`,
+			`hash=${torrentHash || 'n/a'} resumeAt=${startAtSeconds ?? 0}s`,
 		);
 
 		if (!torrentHash) {
@@ -61,14 +67,23 @@ export class StreamingService {
 			return;
 		}
 
-		// Attendre qu'un fichier soit disponible pour le streaming
-		const filePath = await this.torrentService.waitForPlayableFile(torrentHash, 10);
+		// Attendre qu'un fichier soit disponible pour le streaming.
+		const filePath = await this.torrentService.waitForPlayableFile(torrentHash, 20);
 		if (!filePath) {
-			throw new HttpException(
-				'Torrent is still starting or has no playable video file yet. Please wait a bit and try again.',
-				HttpStatus.SERVICE_UNAVAILABLE,
-			);
+			// return 204 to front so it doesnt show error
+			if (!res.headersSent) {
+				res.status(204).end();
+			}
+			return;
 		}
+
+		// Update movie storagePath so we can delete it 30 days after last watched
+		// more practical to place it here after we know what file is being used
+		await this.rememberStoragePath(movie, filePath).catch((err: any) => {
+			this.logger.debug(
+				`Failed to remember storagePath for movie=${movie.id}: ${err?.message || String(err)}`,
+			);
+		});
 
 		this.logger.log(`Streaming from file movie=${movie.id} path=${filePath}`);
 
@@ -497,5 +512,38 @@ export class StreamingService {
 				reject(err);
 			});
 		});
+	}
+
+
+	// This way we can check path later for the sake of updating the time to delete
+	private async rememberStoragePath(movie: Movie, filePath: string) {
+		if (!movie?.id || !isUUID(movie.id)) {
+			return;
+		}
+		const existing = movie.storagePath;
+		if (existing === filePath) {
+			return;
+		}
+		await this.movieRepository.update({ id: movie.id }, { storagePath: filePath });
+	}
+
+
+	// Called by the movie service for error handling
+	// streaming is convenient beacuse of its pairing with both torrent and movie service
+	async probeReady(movie: Movie, torrentHash: string): Promise<{ ready: boolean }> {
+		if (!torrentHash) {
+			return { ready: false };
+		}
+		const probe = await this.torrentService.probePlayableFile(torrentHash);
+		if (probe.ready) {
+			try {
+				const readyPath = await this.torrentService.waitForPlayableFile(torrentHash, 1);
+				if (readyPath) {
+					await this.rememberStoragePath(movie, readyPath);
+				}
+			} catch {
+			}
+		}
+		return { ready: Boolean(probe.ready) };
 	}
 }

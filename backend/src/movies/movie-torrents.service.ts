@@ -21,103 +21,131 @@ export class MovieTorrentsService {
 	private readonly torrentSources: TorrentSource[];
 	private readonly archiveCollections: string[];
 
-	constructor(private readonly config: ConfigService) {
-		this.torrentSources = ['archive', 'torrentsearch'];
-		this.archiveCollections = this.parseArchiveCollections(
-			this.config.get<string>('INTERNET_ARCHIVE_COLLECTIONS', ''),
-		);
-		if (this.torrentSources.includes('torrentsearch')) {
-			try {
-				// Ne pas activer tous les providers publics, seulement les fiables
-				// TorrentSearchApi.enablePublicProviders();
+  constructor(private readonly config: ConfigService) {
+    const enableTmdb = this.config.get<boolean>('ENABLE_TMDB');
+    const enableTorrentSearchEnv = this.config.get<boolean>('ENABLE_TORRENTSEARCH');
 
-				// Activer seulement les providers rapides et fiables
-				const reliableProviders = ['Yts', 'ThePirateBay', 'Torrent9', '1337x'];
+    // By default, allow torrent-search-api only when TMDb-backed
+    // catalog entries are enabled. This keeps production deployments
+    // that disable TMDb firmly on Internet Archive–only torrents.
+    const enableTorrentSearch =
+      enableTorrentSearchEnv === undefined || enableTorrentSearchEnv === null
+        ? enableTmdb === undefined || enableTmdb === null
+          ? true
+          : Boolean(enableTmdb)
+        : Boolean(enableTorrentSearchEnv);
 
-				for (const provider of reliableProviders) {
-					try {
-						if (!TorrentSearchApi.isProviderActive(provider)) {
-							TorrentSearchApi.enableProvider(provider);
-							this.logger.log(`Enabled torrent provider: ${provider}`);
-						}
-					} catch (err) {
-						this.logger.debug(`Could not enable provider ${provider}: ${(err as Error)?.message}`);
-					}
-				}
+    const sources: TorrentSource[] = ['archive'];
+    if (enableTorrentSearch) {
+      sources.push('torrentsearch');
+    }
+    this.torrentSources = sources;
+    this.archiveCollections = this.parseArchiveCollections(
+      this.config.get<string>('INTERNET_ARCHIVE_COLLECTIONS', ''),
+    );
+    if (this.torrentSources.includes('torrentsearch')) {
+      try {
+        TorrentSearchApi.enablePublicProviders();
+        if (!TorrentSearchApi.isProviderActive('Yts')) {
+          TorrentSearchApi.enableProvider('Yts');
+        }
+      } catch (err) {
+        this.logger.warn(
+          `Failed to initialize torrent-search-api providers: ${
+            (err as Error)?.message || err
+          }`,
+        );
+      }
+    }
+  }
 
-				const activeProviders = TorrentSearchApi.getActiveProviders();
-				this.logger.log(`Active torrent providers: ${activeProviders.join(', ')}`);
-			} catch (err) {
-				this.logger.warn(
-					`Failed to initialize torrent-search-api providers: ${(err as Error)?.message || err
-					}`,
-				);
-			}
-		}
-	}
+  async enrich(movie: Movie): Promise<void> {
+    if (!movie?.title || !this.torrentSources.length) {
+      return;
+    }
+    // For Internet Archive–backed movies, only use Archive torrents so that
+    // playback always goes through the Archive BitTorrent pipeline.
+    const archiveIdentifier = this.getArchiveIdentifier(movie);
+    const sourcesToUse: TorrentSource[] = archiveIdentifier
+      ? (['archive'] as TorrentSource[])
+      : this.torrentSources;
 
-	async enrich(movie: Movie): Promise<void> {
-		if (!movie?.title || !this.torrentSources.length) {
-			return;
-		}
-		// For Internet Archive–backed movies, only use Archive torrents so that
-		// playback always goes through BitTorrent pipeline and
-		const archiveIdentifier = this.getArchiveIdentifier(movie);
-		const sourcesToUse: TorrentSource[] = archiveIdentifier
-			? (['archive'] as TorrentSource[])
-			: this.torrentSources;
+    // Start from any existing torrents but drop HTTP/mp4-style entries.
+    const aggregated: MovieTorrent[] = Array.isArray(movie.torrents)
+      ? movie.torrents.filter((t) => t && t.type !== 'http')
+      : [];
+    this.logger.debug(
+      `enrich: movieId=${movie.id} title="${movie.title}" sourcesToUse=${sourcesToUse.join(
+        ',',
+      )}`,
+    );
 
-		// Start from any existing torrents but drop HTTP/mp4-style entries.
-		const aggregated: MovieTorrent[] = Array.isArray(movie.torrents)
-			? movie.torrents.filter((t) => t && t.type !== 'http')
-			: [];
-		for (const source of sourcesToUse) {
-			if (source === 'archive') {
-				const results = await this.withTimeout<MovieTorrent[]>(
-					this.fetchArchiveTorrents(movie),
-					15000,
-					`fetchArchiveTorrents movie=${movie.id}`,
-					[],
-				);
-				aggregated.push(...results);
-			} else if (source === 'torrentsearch') {
-				const results = await this.withTimeout<MovieTorrent[]>(
-					this.fetchTorrentSearchResults(movie),
-					45000,
-					`fetchTorrentSearchResults movie=${movie.id}`,
-					[],
-				);
-				aggregated.push(...results);
-			}
-		}
-		if (!aggregated.length) return;
-		movie.torrents = this.dedupeTorrents(aggregated);
-	}
+    for (const source of sourcesToUse) {
+      if (source === 'archive') {
+        const results = await this.withTimeout<MovieTorrent[]>(
+          this.fetchArchiveTorrents(movie),
+          15000,
+          `fetchArchiveTorrents movie=${movie.id}`,
+          [],
+        );
+        aggregated.push(...results);
+      } else if (source === 'torrentsearch') {
+        const results = await this.withTimeout<MovieTorrent[]>(
+          this.fetchTorrentSearchResults(movie),
+          45000,
+          `fetchTorrentSearchResults movie=${movie.id}`,
+          [],
+        );
+        aggregated.push(...results);
+      }
+    }
+    if (!aggregated.length) {
+      this.logger.debug(`enrich: no torrents found for movieId=${movie.id}`);
+      return;
+    }
+    this.logger.debug(
+      `enrich: found ${aggregated.length} raw torrents for movieId=${movie.id}`,
+    );
+    movie.torrents = this.dedupeTorrents(aggregated);
+  }
 
-	private async fetchArchiveTorrents(movie: Movie): Promise<MovieTorrent[]> {
-		if (!this.useArchiveCatalog) return [];
-		const candidates = new Set<string>();
-		const direct = this.getArchiveIdentifier(movie);
-		if (direct) {
-			candidates.add(direct);
-		} else if (movie.title) {
-			const docs = await searchArchiveDocs({
-				query: movie.title,
-				page: 1,
-				rows: 3,
-				collections: this.archiveCollections,
-				requireTorrent: true,
-			});
-			docs.forEach((doc) => candidates.add(doc.identifier));
-		}
-		if (!candidates.size) return [];
-		const torrents: MovieTorrent[] = [];
-		for (const identifier of candidates) {
-			const files = await fetchArchiveFiles(identifier);
-			torrents.push(...this.buildTorrentsFromArchiveFiles(identifier, files));
-		}
-		return torrents;
-	}
+  private async fetchArchiveTorrents(movie: Movie): Promise<MovieTorrent[]> {
+    if (!this.useArchiveCatalog) return [];
+    const candidates = new Set<string>();
+    const direct = this.getArchiveIdentifier(movie);
+    if (direct) {
+      candidates.add(direct);
+    } else if (movie.title) {
+      const docs = await searchArchiveDocs({
+        query: movie.title,
+        page: 1,
+        rows: 3,
+        collections: this.archiveCollections,
+        requireTorrent: true,
+      });
+      docs.forEach((doc) => candidates.add(doc.identifier));
+    }
+    if (!candidates.size) {
+      this.logger.debug(
+        `fetchArchiveTorrents: no archive candidates for movieId=${movie.id} title="${movie.title}"`,
+      );
+      return [];
+    }
+    this.logger.debug(
+      `fetchArchiveTorrents: movieId=${movie.id} candidates=${Array.from(
+        candidates,
+      ).join(',')}`,
+    );
+    const torrents: MovieTorrent[] = [];
+    for (const identifier of candidates) {
+      const files = await fetchArchiveFiles(identifier);
+      torrents.push(...this.buildTorrentsFromArchiveFiles(identifier, files));
+    }
+    this.logger.debug(
+      `fetchArchiveTorrents: built ${torrents.length} torrents for movieId=${movie.id}`,
+    );
+    return torrents;
+  }
 
 	private pickLargestVideo(files: Array<{ name?: string; size?: string }>) {
 		const videoFiles = files.filter((file) =>
@@ -156,27 +184,30 @@ export class MovieTorrentsService {
 		return null;
 	}
 
-	private buildTorrentsFromArchiveFiles(
-		identifier: string,
-		files?: ArchiveFile[] | null,
-	): MovieTorrent[] {
-		if (!files?.length) return [];
-		const torrents: MovieTorrent[] = [];
-		const baseUrl = `https://archive.org/download/${identifier}/`;
-		const torrentFile = files.find((file) => /\.torrent$/i.test(file.name || ''));
-		const videoFile = this.pickLargestVideo(files);
-		if (torrentFile) {
-			torrents.push({
-				source: 'internet-archive',
-				name: torrentFile.name || identifier,
-				type: 'torrent',
-				quality: this.extractQualityLabel(videoFile?.name || torrentFile.name),
-				url: `${baseUrl}${torrentFile.name}`,
-				sizeBytes: this.parseArchiveSize(torrentFile.size),
-			});
-		}
-		return torrents;
-	}
+  private buildTorrentsFromArchiveFiles(
+    identifier: string,
+    files?: ArchiveFile[] | null,
+  ): MovieTorrent[] {
+    if (!files?.length) return [];
+    const torrents: MovieTorrent[] = [];
+    const baseUrl = `https://archive.org/download/${identifier}/`;
+    const torrentFile = files.find((file) => /\.torrent$/i.test(file.name || ''));
+    const videoFile = this.pickLargestVideo(files);
+    if (torrentFile) {
+      this.logger.debug(
+        `buildTorrentsFromArchiveFiles: using torrent file ${torrentFile.name} for identifier=${identifier}`,
+      );
+      torrents.push({
+        source: 'internet-archive',
+        name: torrentFile.name || identifier,
+        type: 'torrent',
+        quality: this.extractQualityLabel(videoFile?.name || torrentFile.name),
+        url: `${baseUrl}${torrentFile.name}`,
+        sizeBytes: this.parseArchiveSize(torrentFile.size),
+      });
+    }
+    return torrents;
+  }
 
 	private async fetchTorrentSearchResults(movie: Movie): Promise<MovieTorrent[]> {
 		const title = movie.title?.trim();

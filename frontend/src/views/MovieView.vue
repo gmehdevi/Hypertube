@@ -48,7 +48,6 @@
             </v-chip>
           </div>
           <div class="mt-3 d-flex flex-column ga-2">
-            <!-- Player controls moved into MoviePlayer -->
           </div>
         </v-card-text>
       </v-card>
@@ -253,7 +252,7 @@ const submitComment = async () => {
   commentError.value = null;
   commentSubmitting.value = true;
   const created = await request<CommentDTO>('post', `/movies/${movieId}/comments`, {
-    data: { content: newComment.value },
+    data: { comment: newComment.value },
   });
   commentSubmitting.value = false;
   if (created) {

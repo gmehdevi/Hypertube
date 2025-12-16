@@ -99,7 +99,7 @@ export default {
   },
   activity: {
     title: 'Community activity',
-    latestCommentsSubtitle: 'Latest comments from the community, across all movies.',
+    latestCommentsSubtitle: 'Latest comments',
     recentFavorites: 'Recent favorites',
     commentedOn: 'commented on',
     favorited: 'favorited',
@@ -107,5 +107,6 @@ export default {
     loadFailed: 'Failed to load community activity',
     noComments: 'No community comments yet.',
     noFavorites: 'No favorites activity yet.',
+    loadMore: 'Load more activity',
   },
 };

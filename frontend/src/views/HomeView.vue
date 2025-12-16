@@ -61,6 +61,8 @@ const { t } = useI18n();
 const topMovies = ref<MovieSummary[]>([]);
 const { request } = useApi();
 
+const tmdbEnabled = import.meta.env.VITE_ENABLE_TMDB !== 'false';
+
 const fallbackPoster = (title: string) => `https://placehold.co/400x600?text=${encodeURIComponent(title)}`;
 
 const loadTopMovies = async () => {
@@ -71,7 +73,7 @@ const loadTopMovies = async () => {
       page: 1,
       pageSize: 12,
       lang,
-      source: 'both',
+      source: tmdbEnabled ? 'both' : 'archive',
     },
   });
 

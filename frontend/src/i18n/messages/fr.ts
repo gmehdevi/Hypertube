@@ -71,7 +71,7 @@ export default {
     sortRating: 'Note',
   },
   movie: {
-    loadingStream: 'Chargement du flux…',
+    loadingStream: 'Chargement du stream…',
     detailsUnavailable: 'Détails indisponibles',
     noSynopsis: 'Aucun résumé disponible.',
     subtitlesLabel: 'Sous-titres',
@@ -94,12 +94,12 @@ export default {
     downloadsLabel: 'Téléchargements',
     noTorrents: "Aucune source torrent n'est actuellement disponible pour ce film.",
     loadFailed: 'Échec du chargement des détails du film.',
-    streamFailed: 'Impossible de démarrer le flux vidéo. Veuillez réessayer plus tard.',
+    streamFailed: 'Impossible de démarrer le stream vidéo. Veuillez réessayer plus tard.',
     torrentStartFailed: 'Impossible de démarrer le téléchargement torrent pour ce film.',
   },
   activity: {
     title: 'Activité de la communauté',
-    latestCommentsSubtitle: 'Derniers commentaires de la communauté, tous films confondus.',
+    latestCommentsSubtitle: 'Derniers commentaires',
     recentFavorites: 'Favoris récents',
     commentedOn: 'a commenté',
     favorited: 'a ajouté aux favoris',
@@ -107,5 +107,6 @@ export default {
     loadFailed: "Échec du chargement de l'activité de la communauté",
     noComments: "Aucun commentaire de la communauté pour le moment.",
     noFavorites: "Aucune activité de favoris pour le moment.",
+    loadMore: "Charger plus d'activité",
   },
 };

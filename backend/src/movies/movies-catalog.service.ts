@@ -26,16 +26,21 @@ export class MoviesCatalogService {
   private readonly useArchiveCatalog = true;
   private readonly archiveCollections: string[];
   private readonly tmdbToken: string | undefined;
+  private readonly tmdbEnabled: boolean;
 
   constructor(private readonly config: ConfigService) {
     this.archiveCollections = this.parseArchiveCollections(
       this.config.get<string>('INTERNET_ARCHIVE_COLLECTIONS', ''),
     );
     this.tmdbToken = this.config.get<string>('TMDB_ACCESS_TOKEN');
+    const enableTmdb = this.config.get<boolean>('ENABLE_TMDB');
+    // When ENABLE_TMDB is not explicitly set, fall back to allowing
+    // TMDb as long as we have a token configured.
+    this.tmdbEnabled = enableTmdb === undefined || enableTmdb === null ? true : Boolean(enableTmdb);
   }
 
   private get useTmdbCatalog(): boolean {
-    return !!this.tmdbToken;
+    return this.tmdbEnabled && !!this.tmdbToken;
   }
 
   private lang(l?: string) {
