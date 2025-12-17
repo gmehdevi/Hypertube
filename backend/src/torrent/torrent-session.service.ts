@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { TorrentService } from './torrent.service';
 
 interface TorrentSessionEntry {
@@ -9,7 +9,6 @@ interface TorrentSessionEntry {
 
 @Injectable()
 export class TorrentSessionService {
-  private readonly logger = new Logger(TorrentSessionService.name);
   private readonly activity = new Map<string, TorrentSessionEntry>();
   private readonly userActiveHash = new Map<string, string>();
 
@@ -25,17 +24,8 @@ export class TorrentSessionService {
     userId: string,
     magnetOrUrl: string,
   ): Promise<string> {
-    this.logger.debug(
-      `activateForUser: movieId=${movieId} userId=${userId} magnetOrUrl=${magnetOrUrl.slice(
-        0,
-        80,
-      )}...`,
-    );
     const hash = await this.torrents.addTorrent(magnetOrUrl);
     if (!hash) {
-      this.logger.error(
-        `activateForUser: addTorrent returned null for movieId=${movieId} userId=${userId}`,
-      );
       throw new Error('Unable to determine torrent hash when activating activity');
     }
 
@@ -57,20 +47,11 @@ export class TorrentSessionService {
     if (!entry.users.has(userId)) {
       entry.users.add(userId);
       entry.count += 1;
-      this.logger.debug(
-        `Torrent activity: activate hash=${hash} movie=${movieId} user=${userId} count=${entry.count}`,
-      );
-    } else {
-      this.logger.debug(
-        `Torrent activity: user=${userId} already active for hash=${hash}; count=${entry.count}`,
-      );
     }
 
     if (entry.count === 1) {
-      await this.torrents.resumeTorrent(hash).catch((err: any) => {
-        this.logger.debug(
-          `Torrent activity: resumeTorrent failed hash=${hash}: ${err?.message || err}`,
-        );
+      await this.torrents.resumeTorrent(hash).catch(() => {
+        // ignore resume errors; activity map still tracks intent
       });
     }
 
@@ -93,9 +74,6 @@ export class TorrentSessionService {
     if (entry.users.has(userId)) {
       entry.users.delete(userId);
       entry.count = Math.max(0, entry.count - 1);
-      this.logger.debug(
-        `Torrent activity: deactivate hash=${hash} user=${userId} count=${entry.count}`,
-      );
     }
 
     if (this.userActiveHash.get(userId) === hash) {
@@ -107,9 +85,6 @@ export class TorrentSessionService {
       try {
         await this.torrents.pauseTorrent(hash);
       } catch (err: any) {
-        this.logger.debug(
-          `Torrent activity: pauseTorrent failed hash=${hash}: ${err?.message || err}`,
-        );
       }
     }
   }

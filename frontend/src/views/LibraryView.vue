@@ -5,16 +5,12 @@
         <div class="d-flex ga-2 flex-wrap align-center justify-space-between w-100">
           <div class="d-flex ga-2 flex-wrap align-center">
             <v-btn-toggle
-              v-if="tmdbEnabled"
               v-model="provider"
               density="comfortable"
             >
               <v-btn value="tmdb" size="small">TMDb</v-btn>
               <v-btn value="archive" size="small">Internet Archive</v-btn>
             </v-btn-toggle>
-            <span v-else class="text-body-2 text-medium-emphasis">
-              Internet Archive
-            </span>
           </div>
           <div class="d-flex ga-2 flex-wrap">
             <v-btn color="primary" prepend-icon="mdi-refresh" @click="reload" :loading="loading">
@@ -51,29 +47,31 @@
           </div>
         </div>
 
-        <div class="d-flex ga-3 flex-wrap justify-center w-100">
-          <v-slider
-            v-model="minRating"
-            :min="0"
-            :max="10"
-            :step="0.5"
-            :label="t('common.minRating')"
-            :disabled="provider === 'archive'"
-            thumb-label
-            hide-details
-            class="flex-1"
-            style="max-width: 320px"
-          />
-          <v-range-slider
-            v-model="yearRange"
-            :min="1900"
-            :max="new Date().getFullYear() + 1"
-            step="1"
-            :label="t('common.yearRange')"
-            thumb-label
-            hide-details
-            class="flex-1"
-          />
+        <div class="d-flex flex-column ga-3 w-100">
+          <div class="d-flex ga-3 flex-wrap w-100">
+            <v-slider
+              v-model="minRating"
+              :min="0"
+              :max="10"
+              :step="0.5"
+              :label="t('common.minRating')"
+              thumb-label
+              hide-details
+              class="flex-1"
+            />
+          </div>
+          <div class="d-flex ga-3 flex-wrap justify-center w-100">
+            <v-range-slider
+              v-model="yearRange"
+              :min="1900"
+              :max="new Date().getFullYear() + 1"
+              step="1"
+              :label="t('common.yearRange')"
+              thumb-label
+              hide-details
+              class="flex-1"
+            />
+          </div>
         </div>
 
         <div class="d-flex ga-2 flex-wrap justify-center align-center w-100">
@@ -173,9 +171,7 @@ let observer: IntersectionObserver | null = null;
 let reloadTimeout: number | null = null;
 let lastRequestId = 0;
 
-const tmdbEnabled = import.meta.env.VITE_ENABLE_TMDB !== 'false';
-
-const provider = ref<'tmdb' | 'archive'>(tmdbEnabled ? 'tmdb' : 'archive');
+const provider = ref<'tmdb' | 'archive'>('tmdb');
 const sortBy = ref<'title' | 'year' | 'rating'>('title');
 const sortOrder = ref<'ASC' | 'DESC'>('ASC');
 const minRating = ref(0);
@@ -207,10 +203,10 @@ const loadMovies = async (append = false, ignoreLoading = false) => {
       search: search.value || undefined,
       page: page.value,
       lang: i18n.global.locale.value,
-      source: tmdbEnabled ? provider.value : 'archive',
+      source: provider.value,
       sortBy: sortBy.value,
       order: sortOrder.value,
-      minRating: provider.value === 'archive' ? undefined : minRating.value || undefined,
+      minRating: minRating.value || undefined,
       minYear: yearRange.value ? yearRange.value[0] : undefined,
       maxYear: yearRange.value ? yearRange.value[1] : undefined,
       genre: genre.value || undefined,
@@ -303,7 +299,7 @@ watch(
 );
 
 const resetFilters = () => {
-  provider.value = tmdbEnabled ? 'tmdb' : 'archive';
+  provider.value = 'tmdb';
   search.value = '';
   sortBy.value = 'title';
   sortOrder.value = 'ASC';

@@ -138,6 +138,19 @@ const activeSubtitleTrack = computed(() =>
   subtitleTracks.value.find((t) => t.id === selectedSubtitleId.value) || null,
 );
 
+const ensureDefaultSubtitleSelected = () => {
+  if (!subtitleTracks.value.length) {
+    selectedSubtitleId.value = null;
+    selectedSubtitleLang.value = null;
+    return;
+  }
+  if (!selectedSubtitleId.value) {
+    const first = subtitleTracks.value[0];
+    selectedSubtitleId.value = first.id;
+    selectedSubtitleLang.value = first.lang;
+  }
+};
+
 // Subtitle selector items: only actual tracks. We no longer expose a
 // synthetic "none" option; instead, subtitles are simply disabled by
 // default (no track selected) until the user picks one.
@@ -354,6 +367,7 @@ const waitForStreamReady = async (): Promise<boolean> => {
 const applySelectedSubtitle = () => {
   const el = videoEl.value;
   if (!el) return;
+  ensureDefaultSubtitleSelected();
   const target = selectedSubtitleLang.value?.toLowerCase();
   for (let i = 0; i < el.textTracks.length; i++) {
     const track = el.textTracks[i];
@@ -363,8 +377,34 @@ const applySelectedSubtitle = () => {
 };
 
 const onVideoReady = () => {
+  ensureDefaultSubtitleSelected();
   applyResumePlayback();
   applySelectedSubtitle();
+};
+
+const applyFixedDuration = (el: HTMLVideoElement, duration: number, hls?: Hls | null) => {
+  if (!duration || !Number.isFinite(duration) || duration <= 0) return;
+
+  const setDuration = () => {
+    if (el.duration !== duration) {
+      try {
+        Object.defineProperty(el, 'duration', {
+          get: () => duration,
+          configurable: true,
+        });
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  if (hls) {
+    hls.on(Hls.Events.MANIFEST_PARSED, setDuration);
+    hls.on(Hls.Events.LEVEL_LOADED, setDuration);
+  }
+  el.addEventListener('loadedmetadata', setDuration);
+  el.addEventListener('durationchange', setDuration);
+  setTimeout(setDuration, 500);
 };
 
 const attachStream = () => {
@@ -382,24 +422,9 @@ const attachStream = () => {
     }
     el.src = src;
     el.load();
-    
     const duration = movieDurationSeconds.value;
-    if (duration && Number.isFinite(duration) && duration > 0) {
-      const setDuration = () => {
-        if (el.duration !== duration) {
-          try {
-            Object.defineProperty(el, 'duration', {
-              get: () => duration,
-              configurable: true,
-            });
-          } catch {
-            // ignore
-          }
-        }
-      };
-      el.addEventListener('loadedmetadata', setDuration);
-      el.addEventListener('durationchange', setDuration);
-      setTimeout(setDuration, 500);
+    if (duration) {
+      applyFixedDuration(el, duration, null);
     }
     return;
   }
@@ -414,25 +439,9 @@ const attachStream = () => {
     });
     hls.loadSource(src);
     hls.attachMedia(el);
-    
     const duration = movieDurationSeconds.value;
-    if (duration && Number.isFinite(duration) && duration > 0) {
-      const setDuration = () => {
-        if (el.duration !== duration) {
-          try {
-            Object.defineProperty(el, 'duration', {
-              get: () => duration,
-              configurable: true,
-            });
-          } catch {
-            // ignore
-          }
-        }
-      };
-      hls.on(Hls.Events.MANIFEST_PARSED, setDuration);
-      hls.on(Hls.Events.LEVEL_LOADED, setDuration);
-      el.addEventListener('loadedmetadata', setDuration);
-      el.addEventListener('durationchange', setDuration);
+    if (duration) {
+      applyFixedDuration(el, duration, hls);
     }
     
     hls.on(Hls.Events.ERROR, (_, data) => {
@@ -534,6 +543,7 @@ const refreshSubtitlesOnce = async () => {
     selectedSubtitleId.value = null;
     selectedSubtitleLang.value = null;
   }
+  ensureDefaultSubtitleSelected();
   applySelectedSubtitle();
 };
 
@@ -585,6 +595,7 @@ watch(
 watch(streamUrl, async (url) => {
   if (url) {
     await nextTick();
+    ensureDefaultSubtitleSelected();
     attachStream();
   }
 });

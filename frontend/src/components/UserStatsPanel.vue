@@ -60,7 +60,7 @@
           </v-list-item-title>
           <v-list-item-subtitle>
             <span class="text-caption text-medium-emphasis">
-              {{ formatDate(item.lastWatchedAt) }}
+              {{ formatDateTime(item.lastWatchedAt) }}
               <span v-if="item.progressSeconds !== null && item.progressSeconds !== undefined && !item.watched">
                 · {{ Math.round(progressPercent(item.progressSeconds)) }}%
               </span>
@@ -75,6 +75,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { formatDateTime } from '../utils/datetime';
 import type { UserStats } from '@hypertube/shared/types';
 
 const props = defineProps<{
@@ -106,12 +107,6 @@ const formatSeconds = (seconds: number) => {
   if (hours <= 0) return `${minutes}m`;
   if (minutes <= 0) return `${hours}h`;
   return `${hours}h ${minutes}m`;
-};
-
-const formatDate = (iso: string) => {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString();
 };
 
 const progressPercent = (progressSeconds: number) => {

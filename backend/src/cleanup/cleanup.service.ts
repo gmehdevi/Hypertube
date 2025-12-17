@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, OnModuleInit } from '@nestjs/common';
 import * as cron from 'node-cron';
 import { ConfigService } from '@nestjs/config';
 import * as fs from 'fs';
@@ -10,7 +10,6 @@ import { UserMovieStatus } from '../user-status/entities/user-movie-status.entit
 
 @Injectable()
 export class CleanupService implements OnModuleInit {
-  private readonly logger = new Logger(CleanupService.name);
   private readonly moviesPath: string;
 
   constructor(
@@ -28,11 +27,9 @@ export class CleanupService implements OnModuleInit {
   }
 
   async handleCleanup() {
-    this.logger.log(`Cleanup job scanning ${this.moviesPath}`);
     try {
       await this.cleanupDirectory(this.moviesPath);
     } catch (err) {
-      this.logger.error('Cleanup job failed', err as Error);
     }
   }
 
@@ -80,7 +77,6 @@ export class CleanupService implements OnModuleInit {
         }
       }
 
-      this.logger.warn(`Removing stale movie file: ${fullPath}`);
       await fs.promises.unlink(fullPath);
     }
   }

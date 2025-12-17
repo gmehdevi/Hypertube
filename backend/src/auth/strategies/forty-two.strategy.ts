@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { Strategy } from 'passport-42';
 import { ConfigService } from '@nestjs/config';
@@ -6,8 +6,6 @@ import { AuthService } from '../auth.service';
 
 @Injectable()
 export class FortyTwoStrategy extends PassportStrategy(Strategy, '42') {
-  private readonly logger = new Logger(FortyTwoStrategy.name);
-
   constructor(private readonly configService: ConfigService, private readonly authService: AuthService) {
     super({
       clientID: configService.get<string>('OAUTH42_CLIENT_ID') || '',

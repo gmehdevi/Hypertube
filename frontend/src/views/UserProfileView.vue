@@ -4,7 +4,7 @@
     <v-card-text>
       <div class="d-flex ga-4 align-center">
         <v-avatar size="80">
-          <v-img :src="profile?.avatarUrl || 'https://placehold.co/160x160?text=User'" />
+          <v-img :src="avatarSrc(profile?.avatarUrl, 'large')" />
         </v-avatar>
         <div>
           <div class="text-subtitle-1 font-weight-medium">
@@ -40,6 +40,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute } from 'vue-router';
 import { useApi } from '../composables/useApi';
+import { avatarSrc } from '../utils/avatar';
 import type { UserProfile, UserStats } from '@hypertube/shared/types';
 import UserStatsPanel from '../components/UserStatsPanel.vue';
 

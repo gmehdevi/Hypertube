@@ -11,77 +11,133 @@
       {{ error }}
     </v-alert>
 
-    <v-row class="mb-3">
+    <v-row class="mb-6">
       <v-col cols="12" md="6">
         <h2 class="text-h6 mb-3">
           {{ t('activity.latestCommentsSubtitle') }} 💬
         </h2>
+
+        <template v-if="commentsLoading && comments.length === 0">
+          <v-skeleton-loader
+            v-for="i in 3"
+            :key="`comments-skel-${i}`"
+            type="list-item-two-line"
+            class="mb-2"
+          />
+        </template>
+        <template v-else-if="!comments.length">
+          <v-alert type="info" variant="tonal">
+            {{ t('activity.noComments') }}
+          </v-alert>
+        </template>
+        <template v-else>
+          <v-card
+            v-for="comment in comments"
+            :key="comment.id"
+            variant="flat"
+            class="mb-3"
+          >
+            <v-card-text class="pa-0">
+              <v-list density="comfortable">
+                <v-list-item
+                  :value="`comment-${comment.id}`"
+                  :to="`/movies/${comment.movieSlug || comment.movieId}`"
+                >
+                  <template #prepend>
+                    <RouterLink
+                      :to="`/users/${comment.author.id}`"
+                      class="text-decoration-none"
+                    >
+                <v-avatar size="40">
+                  <v-img
+                    :src="avatarSrc(comment.author.avatarUrl)"
+                    alt="avatar"
+                  />
+                </v-avatar>
+                    </RouterLink>
+                  </template>
+                  <v-list-item-title>
+                    <RouterLink
+                      :to="`/users/${comment.author.id}`"
+                      class="text-decoration-none font-weight-medium"
+                    >
+                      {{ comment.author.username }}
+                    </RouterLink>
+                    <span class="text-medium-emphasis ms-1">
+                      {{ t('activity.commentedOn') }}
+                      <span class="font-italic">
+                        {{ comment.movieTitle || t('activity.aMovie') }}
+                      </span>
+                    </span>
+                  </v-list-item-title>
+                  <v-list-item-subtitle>
+                    <span class="text-body-2">
+                      {{ comment.content }}
+                    </span>
+                  </v-list-item-subtitle>
+                  <template #append>
+                    <div class="d-flex flex-column align-end">
+                      <span class="text-caption text-medium-emphasis">
+                        {{ formatDateTime(comment.createdAt) }}
+                      </span>
+                      <v-avatar
+                        v-if="comment.moviePosterUrl"
+                        size="40"
+                        class="mt-1"
+                      >
+                        <v-img
+                          :src="comment.moviePosterUrl"
+                          alt="poster"
+                        />
+                      </v-avatar>
+                    </div>
+                  </template>
+                </v-list-item>
+              </v-list>
+            </v-card-text>
+          </v-card>
+        </template>
       </v-col>
-      <v-col cols="12" md="6">
+
+      <v-col cols="12" md="6" class="d-flex flex-column">
         <h2 class="text-h6 mb-3">
           {{ t('activity.recentFavorites') }} ❤️
         </h2>
-      </v-col>
-    </v-row>
 
-    <!-- Loading skeletons -->
-    <v-row v-if="initialLoading">
-      <v-col
-        v-for="i in 5"
-        :key="`pair-skel-${i}`"
-        cols="12"
-        class="mb-2"
-      >
-        <v-row>
-          <v-col cols="12" md="6">
-            <v-skeleton-loader type="list-item-two-line" />
-          </v-col>
-          <v-col cols="12" md="6">
-            <v-skeleton-loader type="list-item-avatar-two-line" />
-          </v-col>
-        </v-row>
-      </v-col>
-    </v-row>
-
-    <!-- Empty states -->
-    <v-row v-else-if="pairCount === 0">
-      <v-col cols="12" md="6" class="mb-2">
-        <v-alert type="info" variant="tonal">
-          {{ t('activity.noComments') }}
-        </v-alert>
-      </v-col>
-      <v-col cols="12" md="6" class="mb-2">
-        <v-alert type="info" variant="tonal">
-          {{ t('activity.noFavorites') }}
-        </v-alert>
-      </v-col>
-    </v-row>
-
-    <!-- Paired rows: one comment + one favorite per row -->
-    <v-row v-else>
-      <v-col cols="12">
-        <v-row
-          v-for="(pair, index) in pairedItems"
-          :key="`${pair.comment.id}-${pair.favorite.user.id}-${pair.favorite.movieId}-${pair.favorite.favoriteAt || ''}`"
-          class="mb-3"
-        >
-          <!-- Comment cell -->
-          <v-col cols="12" md="6">
-            <v-card variant="flat">
+        <template v-if="favoritesLoading && favorites.length === 0">
+          <v-skeleton-loader
+            v-for="i in 3"
+            :key="`favorites-skel-${i}`"
+            type="list-item-avatar-two-line"
+            class="mb-2"
+          />
+        </template>
+        <template v-else-if="!favorites.length">
+          <v-alert type="info" variant="tonal">
+            {{ t('activity.noFavorites') }}
+          </v-alert>
+        </template>
+        <template v-else>
+          <div class="favorites-column flex-grow-1">
+            <v-card
+              v-for="favorite in favorites"
+              :key="`${favorite.user.id}-${favorite.movieId}-${favorite.favoriteAt || ''}`"
+              variant="flat"
+            >
               <v-card-text class="pa-0">
                 <v-list density="comfortable">
                   <v-list-item
-                    :value="`comment-${pair.comment.id}`"
-                    :to="`/movies/${pair.comment.movieSlug || pair.comment.movieId}`"
+                    :value="`fav-${favorite.user.id}-${favorite.movieId}-${favorite.favoriteAt || ''}`"
+                    :to="`/movies/${favorite.movieSlug || favorite.movieId}`"
                   >
                     <template #prepend>
                       <RouterLink
-                        :to="`/users/${pair.comment.author.id}`"
+                        :to="`/users/${favorite.user.id}`"
                         class="text-decoration-none"
                       >
                         <v-avatar size="40">
                           <v-img
-                            :src="pair.comment.author.avatarUrl || defaultAvatar"
+                            :src="avatarSrc(favorite.user.avatarUrl)"
                             alt="avatar"
                           />
                         </v-avatar>
@@ -89,94 +145,30 @@
                     </template>
                     <v-list-item-title>
                       <RouterLink
-                        :to="`/users/${pair.comment.author.id}`"
+                        :to="`/users/${favorite.user.id}`"
                         class="text-decoration-none font-weight-medium"
                       >
-                        {{ pair.comment.author.username }}
-                      </RouterLink>
-                      <span class="text-medium-emphasis ms-1">
-                        {{ t('activity.commentedOn') }}
-                        <span class="font-italic">
-                          {{ pair.comment.movieTitle || t('activity.aMovie') }}
-                        </span>
-                      </span>
-                    </v-list-item-title>
-                    <v-list-item-subtitle>
-                      <span class="text-body-2">
-                        {{ pair.comment.content }}
-                      </span>
-                    </v-list-item-subtitle>
-                    <template #append>
-                      <div class="d-flex flex-column align-end">
-                        <span class="text-caption text-medium-emphasis">
-                          {{ formatDate(pair.comment.createdAt) }}
-                        </span>
-                        <v-avatar
-                          v-if="pair.comment.moviePosterUrl"
-                          size="40"
-                          class="mt-1"
-                        >
-                          <v-img
-                            :src="pair.comment.moviePosterUrl"
-                            alt="poster"
-                          />
-                        </v-avatar>
-                      </div>
-                    </template>
-                  </v-list-item>
-                </v-list>
-              </v-card-text>
-            </v-card>
-          </v-col>
-
-          <!-- Favorite cell -->
-          <v-col cols="12" md="6">
-            <v-card variant="flat">
-              <v-card-text class="pa-0">
-                <v-list density="comfortable">
-                  <v-list-item
-                    :value="`fav-${pair.favorite.user.id}-${pair.favorite.movieId}-${pair.favorite.favoriteAt || ''}`"
-                    :to="`/movies/${pair.favorite.movieSlug || pair.favorite.movieId}`"
-                  >
-                    <template #prepend>
-                      <RouterLink
-                        :to="`/users/${pair.favorite.user.id}`"
-                        class="text-decoration-none"
-                      >
-                        <v-avatar size="40">
-                          <v-img
-                            :src="pair.favorite.user.avatarUrl || defaultAvatar"
-                            alt="avatar"
-                          />
-                        </v-avatar>
-                      </RouterLink>
-                    </template>
-                    <v-list-item-title>
-                      <RouterLink
-                        :to="`/users/${pair.favorite.user.id}`"
-                        class="text-decoration-none font-weight-medium"
-                      >
-                        {{ pair.favorite.user.username }}
+                        {{ favorite.user.username }}
                       </RouterLink>
                       <span class="text-medium-emphasis ms-1">
                         {{ t('activity.favorited') }}
                         <span class="font-italic">
-                          {{ pair.favorite.movieTitle || t('activity.aMovie') }}
+                          {{ favorite.movieTitle || t('activity.aMovie') }}
                         </span>
                       </span>
                     </v-list-item-title>
                     <v-list-item-subtitle>
                       <span class="text-caption text-medium-emphasis">
-                        {{ pair.favorite.favoriteAt ? formatDate(pair.favorite.favoriteAt) : '' }}
+                        {{ favorite.favoriteAt ? formatDateTime(favorite.favoriteAt) : '' }}
                       </span>
                     </v-list-item-subtitle>
                     <template #append>
                       <v-avatar
-                        v-if="pair.favorite.moviePosterUrl"
+                        v-if="favorite.moviePosterUrl"
                         size="40"
                       >
                         <v-img
-                          :src="pair.favorite.moviePosterUrl"
+                          :src="favorite.moviePosterUrl"
                           alt="poster"
                         />
                       </v-avatar>
@@ -185,8 +177,8 @@
                 </v-list>
               </v-card-text>
             </v-card>
-          </v-col>
-        </v-row>
+          </div>
+        </template>
       </v-col>
     </v-row>
 
@@ -212,8 +204,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { avatarSrc } from '../utils/avatar';
+import { formatDateTime } from '../utils/datetime';
 import { useApi } from '../composables/useApi';
 import type { CommentDTO } from '@hypertube/shared/types';
 
@@ -243,73 +237,12 @@ const commentsLoading = ref(false);
 const favoritesLoading = ref(false);
 const loadingMore = ref(false);
 
-const initialLoading = computed(
-  () =>
-    (commentsLoading.value || favoritesLoading.value) &&
-    comments.value.length === 0 &&
-    favorites.value.length === 0,
-);
-
 const error = ref('');
-const defaultAvatar = 'https://placehold.co/80x80?text=User';
 
 const { request } = useApi();
 const { t } = useI18n();
 
 const PAGE_SIZE = 25;
-
-// Visible count is always the minimum of both lists so that the two
-// columns stay perfectly aligned. Underlying arrays keep all data.
-const pairCount = computed(() =>
-  Math.min(comments.value.length, favorites.value.length),
-);
-
-const visibleComments = computed(() => {
-  const count = pairCount.value;
-  if (count === 0) {
-    return [];
-  }
-  const slice = comments.value.slice(0, count);
-  const ids = slice.map((c) => c.id);
-  const uniqueIds = new Set(ids);
-  if (uniqueIds.size !== ids.length) {
-    // In the unlikely event of duplicate ids, keep first occurrence only.
-    return slice.filter((comment, index) => ids.indexOf(comment.id) === index);
-  }
-  return slice;
-});
-
-const pairedItems = computed(() => {
-  const count = pairCount.value;
-  const pairs: { comment: CommentDTO; favorite: FavoriteActivity }[] = [];
-  for (let i = 0; i < count; i += 1) {
-    const comment = comments.value[i];
-    const favorite = favorites.value[i];
-    if (!comment || !favorite) break;
-    pairs.push({ comment, favorite });
-  }
-  return pairs;
-});
-
-const visibleFavorites = computed(() => {
-  const count = pairCount.value;
-  if (count === 0) {
-    return [];
-  }
-  const slice = favorites.value.slice(0, count);
-  const ids = slice.map((f) => `${f.user.id}-${f.movieId}-${f.favoriteAt || ''}`);
-  const uniqueIds = new Set(ids);
-  if (uniqueIds.size !== ids.length) {
-    const seen = new Set<string>();
-    return slice.filter((fav, index) => {
-      const key = ids[index];
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }
-  return slice;
-});
 
 const loadComments = async (page = 1, append = false) => {
   if (!append) {
@@ -384,15 +317,7 @@ const loadMore = async () => {
   loadingMore.value = false;
 };
 
-const formatDate = (iso: string) => {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString();
-};
-
 onMounted(async () => {
-  // Reset local state so revisiting the view or hot-reloads do not
-  // accumulate duplicate pages of comments/favorites.
   comments.value = [];
   favorites.value = [];
   commentsPage.value = 1;
@@ -407,3 +332,11 @@ onMounted(async () => {
   await Promise.all([loadComments(1, false), loadFavorites(1, false)]);
 });
 </script>
+
+<style scoped>
+.favorites-column {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+</style>

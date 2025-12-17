@@ -137,7 +137,7 @@
               <template #prepend>
                 <v-avatar size="40">
                   <v-img
-                    :src="comment.author?.avatarUrl || defaultAvatar"
+                    :src="avatarSrc(comment.author?.avatarUrl)"
                     alt="avatar"
                   />
                 </v-avatar>
@@ -190,6 +190,7 @@ import { onMounted, ref, computed, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute } from 'vue-router';
 import { useApi } from '../composables/useApi';
+import { avatarSrc } from '../utils/avatar';
 import type { CommentDTO, MovieDetail, UserMovieStatus } from '@hypertube/shared/types';
 import { i18n } from '../i18n';
 import MoviePlayer from '../components/MoviePlayer.vue';
@@ -202,7 +203,6 @@ const commentError = ref<string | null>(null);
 const movieLoading = ref(false);
 const commentsLoading = ref(false);
 const streamError = ref<string | null>(null);
-const defaultAvatar = 'https://placehold.co/80x80?text=User';
 
 const { request } = useApi();
 const { t } = useI18n();

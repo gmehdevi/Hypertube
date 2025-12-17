@@ -71,6 +71,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useAuth } from '../composables/useAuth';
 import { useApi } from '../composables/useApi';
+import { avatarSrc } from '../utils/avatar';
 import type { UserProfile } from '@hypertube/shared/types';
 import UserStatsPanel from '../components/UserStatsPanel.vue';
 import type { UserStats } from '@hypertube/shared/types';
@@ -94,7 +95,7 @@ const { t } = useI18n();
 
 const avatarPreview = computed(() => {
   if (avatarFile.value) return URL.createObjectURL(avatarFile.value);
-  return user.value?.avatarUrl || '';
+  return avatarSrc(user.value?.avatarUrl, 'large');
 });
 
 const validateAvatar = () => {

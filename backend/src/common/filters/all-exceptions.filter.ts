@@ -4,13 +4,10 @@ import {
   ExceptionFilter,
   HttpException,
   HttpStatus,
-  Logger,
 } from '@nestjs/common';
 
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
-  private readonly logger = new Logger(AllExceptionsFilter.name);
-
   catch(exception: unknown, host: ArgumentsHost) {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse();
@@ -20,11 +17,6 @@ export class AllExceptionsFilter implements ExceptionFilter {
       exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
     const message =
       exception instanceof HttpException ? exception.getResponse() : (exception as any)?.message;
-
-    this.logger.error(
-      `Unhandled exception on ${request.method} ${request.url}`,
-      (exception as any)?.stack || String(exception),
-    );
 
     response.status(status).json({
       statusCode: status,

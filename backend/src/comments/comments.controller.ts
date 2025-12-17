@@ -1,6 +1,5 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { CommentsService } from './comments.service';
-import { CreateCommentDto } from './dto/create-comment.dto';
 import { UpdateCommentDto } from './dto/update-comment.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -29,12 +28,6 @@ export class CommentsController {
   @Get('movies/:movieId/comments')
   findForMovie(@Param('movieId') movieId: string) {
     return this.commentsService.findByMovie(movieId);
-  }
-
-  @UseGuards(JwtAuthGuard)
-  @Post('comments')
-  create(@Body() dto: CreateCommentDto, @CurrentUser() user: User) {
-    return this.commentsService.create(dto, user);
   }
 
   @UseGuards(JwtAuthGuard)

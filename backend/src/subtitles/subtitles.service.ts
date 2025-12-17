@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios from 'axios';
 import * as fs from 'fs';
@@ -6,15 +6,20 @@ import * as path from 'path';
 import { Movie } from '../movies/entities/movie.entity';
 import type { SubtitleTrack } from '@hypertube/shared/types';
 import {
-  ArchiveFile,
-  archiveIdentifierFromId,
-  fetchArchiveFiles,
-  isArchiveMovieId,
-} from '../movies/archive.provider';
+  buildPreferredLangs,
+  decodeTrackId as decodeTrackIdUtil,
+  pathExists,
+  srtToVtt as srtToVttUtil,
+  buildSubtitleSearchTitle,
+  isLikelySameMovie,
+} from './subtitles.utils';
+import {
+  listArchiveTracks,
+  listArchiveTracksAnyLang,
+} from './archive.provider';
 
 @Injectable()
 export class SubtitlesService {
-  private readonly logger = new Logger(SubtitlesService.name);
   private readonly moviesPath: string;
   private readonly apiKey?: string;
   private readonly username?: string;
@@ -27,22 +32,6 @@ export class SubtitlesService {
     this.password = this.config.get<string>('OPEN_SUBTITLES_PASSWORD');
   }
 
-  private encodeTrackId(
-    source: 'internet-archive' | 'opensubtitles',
-    payload: { movieId: string; lang: string; detail?: string | null; extra?: any },
-  ): string {
-    const data = {
-      s: source,
-      m: payload.movieId,
-      l: payload.lang,
-      d: payload.detail || null,
-      e: payload.extra ?? null,
-    };
-    const json = JSON.stringify(data);
-    const base = Buffer.from(json, 'utf8').toString('base64url');
-    return base;
-  }
-
   decodeTrackId(trackId: string): {
     source: 'internet-archive' | 'opensubtitles';
     movieId: string;
@@ -50,34 +39,17 @@ export class SubtitlesService {
     detail: string | null;
     extra: any;
   } | null {
-    try {
-      const json = Buffer.from(trackId, 'base64url').toString('utf8');
-      const obj = JSON.parse(json);
-      if (!obj || typeof obj !== 'object') return null;
-      const source = obj.s;
-      if (source !== 'internet-archive' && source !== 'opensubtitles') {
-        return null;
-      }
-      return {
-        source,
-        movieId: String(obj.m ?? ''),
-        lang: String(obj.l ?? '').toLowerCase() || 'en',
-        detail: obj.d ?? null,
-        extra: obj.e ?? null,
-      };
-    } catch {
-      return null;
-    }
+    return decodeTrackIdUtil(trackId);
   }
 
   async listTracksForMovie(movie: Movie, preferredLang?: string): Promise<SubtitleTrack[]> {
-    const langs = this.buildPreferredLangs(preferredLang);
+    const langs = buildPreferredLangs(preferredLang);
     const tracks: SubtitleTrack[] = [];
 
     for (const lang of langs) {
       const langCode = lang.toLowerCase();
 
-      const archiveTracks = await this.listArchiveTracks(movie, langCode);
+      const archiveTracks = await listArchiveTracks(movie, langCode);
       archiveTracks.forEach((t) => tracks.push(t));
 
       const osTracks = await this.listOpenSubtitlesTracks(movie, langCode);
@@ -90,7 +62,7 @@ export class SubtitlesService {
     // ensures IA-provided subtitles remain visible even when file names
     // do not follow a strict language suffix convention.
     if (!tracks.length) {
-      const archiveAnyLang = await this.listArchiveTracksAnyLang(movie);
+      const archiveAnyLang = await listArchiveTracksAnyLang(movie);
       archiveAnyLang.forEach((t) => tracks.push(t));
     }
 
@@ -119,7 +91,7 @@ export class SubtitlesService {
       const targetPath = path.join(this.moviesPath, `${baseName}.${lang}.vtt`);
 
       await fs.promises.mkdir(path.dirname(targetPath), { recursive: true }).catch(() => {});
-      if (await this.exists(targetPath)) {
+      if (await pathExists(targetPath)) {
         return targetPath;
       }
 
@@ -127,7 +99,7 @@ export class SubtitlesService {
       try {
         const res = await axios.get(url, { responseType: 'text' });
         const ext = path.extname(name).toLowerCase();
-        const vtt = ext === '.srt' ? this.srtToVtt(res.data) : res.data;
+        const vtt = ext === '.srt' ? srtToVttUtil(res.data) : res.data;
         await fs.promises.writeFile(targetPath, vtt, 'utf8');
         return targetPath;
       } catch {
@@ -146,7 +118,7 @@ export class SubtitlesService {
       );
 
       await fs.promises.mkdir(path.dirname(targetPath), { recursive: true }).catch(() => {});
-      if (await this.exists(targetPath)) {
+      if (await pathExists(targetPath)) {
         return targetPath;
       }
 
@@ -168,7 +140,7 @@ export class SubtitlesService {
         if (!link) return null;
 
         const fileRes = await axios.get(link, { responseType: 'text' });
-        const vtt = this.srtToVtt(fileRes.data);
+        const vtt = srtToVttUtil(fileRes.data);
         await fs.promises.writeFile(targetPath, vtt, 'utf8');
         return targetPath;
       } catch {
@@ -177,167 +149,6 @@ export class SubtitlesService {
     }
 
     return null;
-  }
-
-  private buildPreferredLangs(preferred?: string): string[] {
-    const codes = new Set<string>();
-    if (preferred) {
-      const lower = preferred.toLowerCase();
-      codes.add(lower);
-      codes.add(lower.split('-')[0]); // 'fr-FR' -> 'fr'
-    }
-    codes.add('en');
-    return Array.from(codes);
-  }
-
-  private srtToVtt(content: string): string {
-    const converted = content
-      .split(/\r?\n/)
-      .map((line) => line.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2'))
-      .join('\n');
-    return `WEBVTT\n\n${converted}`;
-  }
-
-  private async exists(p: string) {
-    try {
-      await fs.promises.access(p, fs.constants.R_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  private async listArchiveTracks(
-    movie: Movie,
-    langCode: string,
-  ): Promise<SubtitleTrack[]> {
-    const source = movie.sources?.find((s) => s.source === 'internet-archive' && s.id);
-    const identifier = source?.id
-      ? String(source.id)
-      : isArchiveMovieId(movie.id)
-      ? archiveIdentifierFromId(movie.id)
-      : null;
-    if (!identifier) return [];
-
-    let files: ArchiveFile[] | null = null;
-    try {
-      files = await fetchArchiveFiles(identifier);
-    } catch {
-      return [];
-    }
-    if (!files?.length) return [];
-
-    const normalized = langCode.split('-')[0];
-    const subtitleFiles = files.filter((file) =>
-      /\.(srt|vtt)$/i.test(file.name || ''),
-    );
-    if (!subtitleFiles.length) return [];
-
-    const tracks: SubtitleTrack[] = [];
-    subtitleFiles.forEach((file) => {
-      const name = file.name || '';
-      const lowered = name.toLowerCase();
-      const matchesLang =
-        lowered.includes(`.${normalized}.`) ||
-        lowered.includes(`_${normalized}.`) ||
-        lowered.endsWith(`.${normalized}.srt`) ||
-        lowered.endsWith(`.${normalized}.vtt`);
-      if (!matchesLang) return;
-
-      const id = this.encodeTrackId('internet-archive', {
-        movieId: movie.id,
-        lang: langCode,
-        detail: name,
-        extra: { identifier, name },
-      });
-
-      const labelBase =
-        langCode === 'en'
-          ? 'English'
-          : langCode === 'fr'
-          ? 'Français'
-          : langCode.toUpperCase();
-
-      const trimmed =
-        name.length > 80 ? `${name.slice(0, 77)}…` : name;
-
-      tracks.push({
-        id,
-        lang: langCode as any,
-        source: 'internet-archive',
-        label: `${labelBase} (Internet Archive – ${trimmed})`,
-      });
-    });
-
-    return tracks;
-  }
-
-  /**
-   * Fallback listing of Internet Archive subtitle files without
-   * filtering by language. Used when no language-specific subtitles
-   * were discovered, so that users can still pick from the available
-   * files exposed by IA.
-   */
-  private async listArchiveTracksAnyLang(movie: Movie): Promise<SubtitleTrack[]> {
-    const source = movie.sources?.find((s) => s.source === 'internet-archive' && s.id);
-    const identifier = source?.id
-      ? String(source.id)
-      : isArchiveMovieId(movie.id)
-      ? archiveIdentifierFromId(movie.id)
-      : null;
-    if (!identifier) return [];
-
-    let files: ArchiveFile[] | null = null;
-    try {
-      files = await fetchArchiveFiles(identifier);
-    } catch {
-      return [];
-    }
-    if (!files?.length) return [];
-
-    const subtitleFiles = files.filter((file) =>
-      /\.(srt|vtt)$/i.test(file.name || ''),
-    );
-    if (!subtitleFiles.length) return [];
-
-    const tracks: SubtitleTrack[] = [];
-    subtitleFiles.forEach((file) => {
-      const name = file.name || '';
-      const lowered = name.toLowerCase();
-      // Try to infer a two-letter language code from the filename; fall
-      // back to 'en' if we cannot parse anything meaningful.
-      let inferredLang = 'en';
-      const langMatch = /[._-]([a-z]{2})(?:[._-]|$)/i.exec(lowered);
-      if (langMatch && langMatch[1]) {
-        inferredLang = langMatch[1].toLowerCase();
-      }
-
-      const id = this.encodeTrackId('internet-archive', {
-        movieId: movie.id,
-        lang: inferredLang,
-        detail: name,
-        extra: { identifier, name },
-      });
-
-      const labelBase =
-        inferredLang === 'en'
-          ? 'English'
-          : inferredLang === 'fr'
-          ? 'Français'
-          : inferredLang.toUpperCase();
-
-      const trimmed =
-        name.length > 80 ? `${name.slice(0, 77)}…` : name;
-
-      tracks.push({
-        id,
-        lang: inferredLang as any,
-        source: 'internet-archive',
-        label: `${labelBase} (Internet Archive – ${trimmed})`,
-      });
-    });
-
-    return tracks;
   }
 
   private async listOpenSubtitlesTracks(
@@ -376,7 +187,7 @@ export class SubtitlesService {
     }
 
     if (!hasLookupKey) {
-      const title = this.buildSubtitleSearchTitle(movie);
+      const title = buildSubtitleSearchTitle(movie);
       if (!title) return [];
       params.query = title;
       if (movie.year && Number.isFinite(movie.year)) {
@@ -404,7 +215,7 @@ export class SubtitlesService {
       // overlap and year is close).
       if (!hasLookupKey) {
         data = data.filter((sub: any) =>
-          this.isLikelySameMovie(sub?.attributes || {}, movie),
+          isLikelySameMovie(sub?.attributes || {}, movie),
         );
         if (!data.length) return [];
       }
