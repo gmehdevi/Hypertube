@@ -124,7 +124,7 @@ export class StreamingService {
 			if (!filePath) {
 				throw new HttpException(
 					'Torrent is still starting or has no playable video file yet. Please wait a bit and try again.',
-					HttpStatus.SERVICE_UNAVAILABLE,
+					HttpStatus.NO_CONTENT,
 				);
 			}
 
