@@ -204,6 +204,20 @@ export class TorrentService {
 	// Used by /v1/movies/:id/stream and /v1/movies/:id/torrent-activity (forces sequential download).
 	async enableSequentialDownload(hash: string) {
 		await this.ensureSession();
+
+		try {
+			const torrent = await this.getTorrentByHash(hash);
+			const seqValue = torrent?.seq_dl ?? torrent?.seqDL;
+			const isSequential =
+				seqValue === true ||
+				seqValue === 'true' ||
+				seqValue === 1;
+			if (isSequential) {
+				return true;
+			}
+		} catch {
+		}
+
 		await this.api.post(
 			'/torrents/toggleSequentialDownload',
 			new URLSearchParams({ hashes: hash }).toString(),
