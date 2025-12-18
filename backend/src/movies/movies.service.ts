@@ -133,7 +133,7 @@ export class MoviesService {
 		userId?: string,
 		lang?: string,
 		torrentIndex?: number,
-	): Promise<{ ready: boolean; durationSeconds: number | null }> {
+	): Promise<{ ready: boolean }> {
 		const movie = await this.findOne(id, userId, lang);
 
 		let activeHash: string | null = null;
@@ -142,17 +142,11 @@ export class MoviesService {
 		}
 
 		if (!activeHash) {
-			return { ready: false, durationSeconds: null };
+			return { ready: false };
 		}
 
 		const probe = await this.streamSvc.probeReady(movie, activeHash);
-		let durationSeconds: number | null = null;
-		try {
-			durationSeconds = await this.streamSvc.getDurationSeconds(activeHash);
-		} catch {
-			durationSeconds = null;
-		}
-		return { ready: Boolean(probe?.ready), durationSeconds };
+		return { ready: Boolean(probe?.ready) };
 	}
 
 	async stream(

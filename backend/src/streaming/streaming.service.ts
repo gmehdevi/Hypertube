@@ -512,40 +512,6 @@ export class StreamingService implements OnModuleDestroy {
 		return { ready: Boolean(probe.ready) };
 	}
 
-	async getDurationSeconds(torrentHash: string): Promise<number | null> {
-		if (!torrentHash) return null;
-		const cached = this.durationCache.get(torrentHash);
-		if (typeof cached === 'number') {
-			return cached;
-		}
-
-		let filePath: string | null = null;
-		try {
-			filePath = await this.torrentService.waitForPlayableFile(torrentHash, 2);
-		} catch {
-			this.logger.debug(`getDurationSeconds: waitForPlayableFile timeout hash=${torrentHash}`);
-			return null;
-		}
-		if (!filePath) return null;
-
-		this.logger.debug(`getDurationSeconds: probing duration hash=${torrentHash} path=${filePath}`);
-
-		try {
-			const duration = await this.probeDuration(filePath);
-			if (typeof duration === 'number' && Number.isFinite(duration) && duration > 0) {
-				this.durationCache.set(torrentHash, duration);
-				this.logger.debug(`getDurationSeconds: durationSeconds=${duration.toFixed(3)} hash=${torrentHash}`);
-				return duration;
-			}
-			this.logger.warn(`getDurationSeconds: invalid duration hash=${torrentHash} duration=${duration}`);
-		} catch (err: any) {
-			this.logger.warn(`getDurationSeconds: ffprobe failed hash=${torrentHash} err=${err?.message || err}`);
-			return null;
-		}
-
-		return null;
-	}
-
 	async cleanupHlsSession(movieId: string, torrentHash: string) {
 		const key = `${movieId}-${torrentHash}`;
 		const session = this.hlsSessions.get(key);
@@ -559,36 +525,4 @@ export class StreamingService implements OnModuleDestroy {
 		// Keep on-disk artifacts; they may be reused.
 	}
 
-	private async probeDuration(filePath: string): Promise<number | null> {
-		return new Promise((resolve, reject) => {
-			const ffprobe = spawn('ffprobe', [
-				'-v', 'error',
-				'-show_entries', 'format=duration',
-				'-of', 'default=noprint_wrappers=1:nokey=1',
-				filePath,
-			]);
-
-			let output = '';
-			ffprobe.stdout.on('data', (data) => {
-				output += data.toString();
-			});
-
-			ffprobe.on('close', (code) => {
-				if (code !== 0) {
-					return reject(new Error(`ffprobe exited with code ${code}`));
-				}
-				const parsed = parseFloat(output.trim());
-				if (!Number.isFinite(parsed) || parsed <= 0) {
-					return reject(new Error('Invalid duration'));
-				}
-				this.logger.debug(`probeDuration: parsed=${parsed.toFixed(3)}s path=${filePath}`);
-				resolve(parsed);
-			});
-
-			ffprobe.on('error', (err) => {
-				this.logger.warn(`probeDuration: ffprobe error path=${filePath} err=${err?.message || err}`);
-				reject(err);
-			});
-		});
-	}
 }
