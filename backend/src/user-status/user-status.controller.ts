@@ -6,25 +6,25 @@ import { User } from '../users/entities/user.entity';
 import { UpdateStatusDto } from './dto/update-status.dto';
 
 @Controller({
-  path: 'movies/:movieId/status',
-  version: '1',
+	path: 'movies/:movieId/status',
+	version: '1',
 })
 export class UserStatusController {
-  constructor(private readonly statusService: UserStatusService) {}
+	constructor(private readonly statusService: UserStatusService) { }
 
-  @UseGuards(JwtAuthGuard)
-  @Get()
-  getStatus(@Param('movieId') movieId: string, @CurrentUser() user: User) {
-    return this.statusService.forUserAndMovie(user.id, movieId);
-  }
+	@UseGuards(JwtAuthGuard)
+	@Get()
+	getStatus(@Param('movieId') movieId: string, @CurrentUser() user: User) {
+		return this.statusService.forUserAndMovie(user.id, movieId);
+	}
 
-  @UseGuards(JwtAuthGuard)
-  @Patch()
-  updateStatus(
-    @Param('movieId') movieId: string,
-    @Body() dto: UpdateStatusDto,
-    @CurrentUser() user: User,
-  ) {
-    return this.statusService.upsert(user, { ...dto, movieId });
-  }
+	@UseGuards(JwtAuthGuard)
+	@Patch()
+	updateStatus(
+		@Param('movieId') movieId: string,
+		@Body() dto: UpdateStatusDto,
+		@CurrentUser() user: User,
+	) {
+		return this.statusService.upsert(user, { ...dto, movieId });
+	}
 }

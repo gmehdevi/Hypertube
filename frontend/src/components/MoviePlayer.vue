@@ -74,12 +74,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch, nextTick } from 'vue';
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch, nextTick } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { MovieDetail, UserMovieStatus, SubtitleTrack } from '@hypertube/shared/types';
 import { i18n } from '../i18n';
 import { useApi } from '../composables/useApi';
 import Hls from 'hls.js';
+
+type HlsInstance = InstanceType<typeof Hls>;
 
 const props = defineProps<{
   movieId: string;
@@ -92,7 +94,8 @@ const emit = defineEmits<{
 }>();
 
 const streamUrl = ref<string | null>(null);
-const hlsInstance = ref<Hls | null>(null);
+const streamDurationSeconds = ref<number | null>(null);
+const hlsInstance = shallowRef<HlsInstance | null>(null);
 const selectedTorrentIndex = ref<number | null>(null);
 const selectedSubtitleLang = ref<string | null>(null);
 const selectedSubtitleId = ref<string | null>(null);
@@ -133,6 +136,8 @@ const movieDurationSeconds = computed(() => {
   if (typeof props.movie.runtimeMinutes === 'number') return props.movie.runtimeMinutes * 60;
   return null;
 });
+
+const effectiveDurationSeconds = computed(() => streamDurationSeconds.value ?? movieDurationSeconds.value);
 
 const activeSubtitleTrack = computed(() =>
   subtitleTracks.value.find((t) => t.id === selectedSubtitleId.value) || null,
@@ -320,7 +325,7 @@ const applyResumePlayback = () => {
 
   const duration = el.duration;
   if (duration && !Number.isNaN(duration) && duration > 0) {
-    if (resumeAt >= duration * 0.95) {
+    if (resumeAt >= duration * 0.99) {
       return;
     }
   }
@@ -347,12 +352,15 @@ const waitForStreamReady = async (): Promise<boolean> => {
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
-      const res = await request<{ ready: boolean }>(
+      const res = await request<{ ready: boolean; durationSeconds: number | null }>(
         'get',
         `/movies/${props.movieId}/stream/check`,
         { params: paramsBase },
       );
       if (res?.ready) {
+        if (typeof res.durationSeconds === 'number' && Number.isFinite(res.durationSeconds)) {
+          streamDurationSeconds.value = res.durationSeconds;
+        }
         return true;
       }
     } catch {
@@ -382,29 +390,70 @@ const onVideoReady = () => {
   applySelectedSubtitle();
 };
 
-const applyFixedDuration = (el: HTMLVideoElement, duration: number, hls?: Hls | null) => {
+const applyFixedDuration = (el: HTMLMediaElement, duration: number, hls?: HlsInstance | null) => {
   if (!duration || !Number.isFinite(duration) || duration <= 0) return;
 
-  const setDuration = () => {
-    if (el.duration !== duration) {
-      try {
+  const origGetter = (el as any).__origDurationGetter
+    || Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'duration')?.get;
+
+  if (!(el as any).__origDurationGetter) {
+    Object.defineProperty(el, '__origDurationGetter', {
+      value: origGetter,
+      writable: false,
+      configurable: true,
+    });
+  }
+
+  const patchOnce = () => {
+    try {
+      Object.defineProperty(el, '__forcedDuration', {
+        value: duration,
+        writable: true,
+        configurable: true,
+      });
+
+      if (!(el as any).__durationPatched) {
         Object.defineProperty(el, 'duration', {
-          get: () => duration,
+          configurable: true,
+          get() {
+            const forced = (this as any).__forcedDuration;
+            if (typeof forced === 'number' && Number.isFinite(forced) && forced > 0) {
+              return forced;
+            }
+            const getter = (this as any).__origDurationGetter;
+            return getter ? getter.call(this) : NaN;
+          },
+        });
+        Object.defineProperty(el, '__durationPatched', {
+          value: true,
+          writable: false,
           configurable: true,
         });
-      } catch {
-        // ignore
+      } else {
+        (el as any).__forcedDuration = duration;
       }
+    } catch {
+      // ignore override errors
     }
   };
 
+  const reassert = () => {
+    (el as any).__forcedDuration = duration;
+  };
+
+  patchOnce();
+
+  const delays = [150, 400, 800, 1600];
+  delays.forEach((d) => setTimeout(reassert, d));
+
   if (hls) {
-    hls.on(Hls.Events.MANIFEST_PARSED, setDuration);
-    hls.on(Hls.Events.LEVEL_LOADED, setDuration);
+    hls.on(Hls.Events.MANIFEST_PARSED, reassert);
+    hls.on(Hls.Events.LEVEL_LOADED, reassert);
+    hls.on(Hls.Events.FRAG_PARSED, reassert);
   }
-  el.addEventListener('loadedmetadata', setDuration);
-  el.addEventListener('durationchange', setDuration);
-  setTimeout(setDuration, 500);
+
+  el.addEventListener('loadedmetadata', reassert, { once: true });
+  el.addEventListener('loadeddata', reassert, { once: true });
 };
 
 const attachStream = () => {
@@ -422,7 +471,7 @@ const attachStream = () => {
     }
     el.src = src;
     el.load();
-    const duration = movieDurationSeconds.value;
+    const duration = effectiveDurationSeconds.value;
     if (duration) {
       applyFixedDuration(el, duration, null);
     }
@@ -437,12 +486,40 @@ const attachStream = () => {
       enableWorker: true,
       lowLatencyMode: false,
     });
+
+    const updateDurationFromDetails = (details: any) => {
+      const total = details?.totalduration;
+      if (!Number.isFinite(total) || total <= 0) return;
+      const next = Math.max(Math.round(total), streamDurationSeconds.value ?? 0);
+      if (streamDurationSeconds.value !== next) {
+        streamDurationSeconds.value = next;
+      }
+    };
+
+    const updateDurationFromFrag = (data: any) => {
+      const start = data?.frag?.start;
+      const dur = data?.frag?.duration;
+      if (!Number.isFinite(start) || !Number.isFinite(dur)) return;
+      const end = start + dur;
+      if (!Number.isFinite(end) || end <= 0) return;
+      const next = Math.max(Math.round(end), streamDurationSeconds.value ?? 0);
+      if (streamDurationSeconds.value !== next) {
+        streamDurationSeconds.value = next;
+      }
+    };
+
     hls.loadSource(src);
     hls.attachMedia(el);
-    const duration = movieDurationSeconds.value;
+    const duration = effectiveDurationSeconds.value;
     if (duration) {
       applyFixedDuration(el, duration, hls);
     }
+
+    hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => updateDurationFromDetails(data?.details));
+    hls.on(Hls.Events.LEVEL_LOADED, (_, data) => updateDurationFromDetails(data?.details));
+    hls.on(Hls.Events.LEVEL_UPDATED, (_, data) => updateDurationFromDetails(data?.details));
+    hls.on(Hls.Events.FRAG_LOADED, (_, data) => updateDurationFromFrag(data));
+    hls.on(Hls.Events.FRAG_PARSED, (_, data) => updateDurationFromFrag(data));
     
     hls.on(Hls.Events.ERROR, (_, data) => {
       if (data?.fatal) {
@@ -480,6 +557,7 @@ const onVideoError = (event: Event) => {
 const startStreamingForSelectedTorrent = async () => {
   stopVideoPlayback();
   streamUrl.value = null;
+  streamDurationSeconds.value = null;
 
   try {
     await stopTorrentActivity();
@@ -598,6 +676,14 @@ watch(streamUrl, async (url) => {
     ensureDefaultSubtitleSelected();
     attachStream();
   }
+});
+
+watch(streamDurationSeconds, async (duration) => {
+  if (!duration || !Number.isFinite(duration) || duration <= 0) return;
+  await nextTick();
+  const el = videoEl.value;
+  if (!el) return;
+  applyFixedDuration(el, duration, hlsInstance.value);
 });
 
 // Si le token arrive après le choix du torrent, relancer l'init du stream HLS

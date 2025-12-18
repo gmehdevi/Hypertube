@@ -15,7 +15,7 @@ type HlsSession = {
 	filePath: string;
 	dir: string;
 	manifestPath: string;
-	ffmpeg: ChildProcessWithoutNullStreams;
+	ffmpeg: ChildProcessWithoutNullStreams | null;
 	lastAccess: number;
 };
 
@@ -25,6 +25,7 @@ const HLS_SESSION_TTL_MS = 2 * 60 * 1000; // 2 minutes of inactivity
 export class StreamingService implements OnModuleDestroy {
 	private readonly logger = new Logger(StreamingService.name);
 	private readonly hlsSessions = new Map<string, HlsSession>();
+	private readonly durationCache = new Map<string, number>();
 	private cleanupTimer: NodeJS.Timeout;
 
 	constructor(
@@ -44,10 +45,11 @@ export class StreamingService implements OnModuleDestroy {
 		clearInterval(this.cleanupTimer);
 		for (const session of this.hlsSessions.values()) {
 			try {
-				session.ffmpeg.kill('SIGKILL');
+				session.ffmpeg?.kill('SIGKILL');
 			} catch { }
 		}
 		this.hlsSessions.clear();
+		this.durationCache.clear();
 	}
 
 
@@ -123,13 +125,22 @@ export class StreamingService implements OnModuleDestroy {
 			const firstSegment = path.join(session.dir, 'segment_00000.ts');
 			try {
 				await this.waitForFile(firstSegment, 60_000);
-			} catch {
-				// If the first segment is still not ready, continue; segment handler also waits.
+			} catch (waitErr) {
+				if (!session.ffmpeg) {
+					this.logger.warn(
+						`streamHlsManifest: first segment missing, restarting HLS pipeline key=${sessionKey}`,
+					);
+					const restarted = await this.restartHlsPipeline(session);
+					await this.waitForFile(restarted.manifestPath, 60_000);
+					await this.waitForFile(firstSegment, 60_000);
+				} else {
+					throw waitErr;
+				}
 			}
 
 			const raw = await fs.promises.readFile(session.manifestPath, 'utf8');
 			// If ffmpeg has finished, append EXT-X-ENDLIST so players know the stream is complete.
-			const ffmpegDone = session.ffmpeg.exitCode !== null;
+			const ffmpegDone = !session.ffmpeg || session.ffmpeg.exitCode !== null;
 			const manifestWithEnd = ffmpegDone && !raw.includes('#EXT-X-ENDLIST')
 				? raw.trimEnd() + '\n#EXT-X-ENDLIST\n'
 				: raw;
@@ -176,9 +187,23 @@ export class StreamingService implements OnModuleDestroy {
 			}
 
 			const sessionKey = `${movie.id}-${torrentHash}`;
-			const session = await this.ensureHlsSession(sessionKey, filePath);
+			let session = await this.ensureHlsSession(sessionKey, filePath);
 			const segmentPath = path.join(session.dir, segmentName);
-			await this.waitForFile(segmentPath, 15_000);
+
+			try {
+				await this.waitForFile(segmentPath, 15_000);
+			} catch (waitErr) {
+				// If we reused old artifacts and no ffmpeg is running, restart the pipeline and retry once.
+				if (!session.ffmpeg) {
+					this.logger.warn(
+						`streamHlsSegment: missing ${segmentName}, restarting HLS pipeline key=${sessionKey}`,
+					);
+					session = await this.restartHlsPipeline(session);
+					await this.waitForFile(segmentPath, 30_000);
+				} else {
+					throw waitErr;
+				}
+			}
 
 			const stat = await fs.promises.stat(segmentPath);
 			res.writeHead(200, {
@@ -300,20 +325,8 @@ export class StreamingService implements OnModuleDestroy {
 		});
 	}
 
-	private async ensureHlsSession(key: string, filePath: string): Promise<HlsSession> {
-		const existing = this.hlsSessions.get(key);
-		if (existing) {
-			existing.lastAccess = Date.now();
-			return existing;
-		}
-
-		const root = path.join(process.cwd(), 'tmp', 'hls');
-		const dir = path.join(root, key);
-		await fs.promises.rm(dir, { recursive: true, force: true });
-		await fs.promises.mkdir(dir, { recursive: true });
-		const manifestPath = path.join(dir, 'index.m3u8');
-
-		const args = [
+	private buildHlsArgs(filePath: string, dir: string, manifestPath: string): string[] {
+		return [
 			'-i', filePath,
 			'-preset', 'ultrafast',
 			'-c:v', 'libx264',
@@ -327,7 +340,10 @@ export class StreamingService implements OnModuleDestroy {
 			'-hls_segment_filename', path.join(dir, 'segment_%05d.ts'),
 			manifestPath,
 		];
+	}
 
+	private startHlsPipeline(key: string, filePath: string, dir: string, manifestPath: string): HlsSession {
+		const args = this.buildHlsArgs(filePath, dir, manifestPath);
 		this.logger.log(`Starting HLS pipeline key=${key} input=${filePath}`);
 		const ffmpeg = spawn('ffmpeg', args);
 
@@ -337,9 +353,9 @@ export class StreamingService implements OnModuleDestroy {
 			}
 		});
 
-		ffmpeg.on('close', (code) => {
+		ffmpeg.on('close', () => {
 			this.hlsSessions.delete(key);
-			fs.promises.rm(dir, { recursive: true, force: true }).catch(() => { });
+			// Keep segments on disk; do not remove dir
 		});
 
 		const session: HlsSession = {
@@ -355,22 +371,77 @@ export class StreamingService implements OnModuleDestroy {
 		return session;
 	}
 
+	private async restartHlsPipeline(session: HlsSession): Promise<HlsSession> {
+		try {
+			session.ffmpeg?.kill('SIGKILL');
+		} catch {
+			// ignore
+		}
+
+		try {
+			await fs.promises.rm(session.dir, { recursive: true, force: true });
+		} catch {
+			// ignore cleanup errors
+		}
+		await fs.promises.mkdir(session.dir, { recursive: true });
+		const manifestPath = path.join(session.dir, 'index.m3u8');
+		const refreshed = this.startHlsPipeline(session.key, session.filePath, session.dir, manifestPath);
+		return refreshed;
+	}
+
+	private async ensureHlsSession(key: string, filePath: string): Promise<HlsSession> {
+		const existing = this.hlsSessions.get(key);
+		if (existing) {
+			existing.lastAccess = Date.now();
+			return existing;
+		}
+
+		const movieDir = path.dirname(filePath);
+		const root = path.join(movieDir, 'hls');
+		const dir = path.join(root, key);
+		await fs.promises.mkdir(dir, { recursive: true });
+		const manifestPath = path.join(dir, 'index.m3u8');
+		const firstSegmentPath = path.join(dir, 'segment_00000.ts');
+
+		const manifestExists = await fs.promises
+			.access(manifestPath, fs.constants.R_OK)
+			.then(() => true)
+			.catch(() => false);
+		const firstSegmentExists = await fs.promises
+			.access(firstSegmentPath, fs.constants.R_OK)
+			.then(() => true)
+			.catch(() => false);
+
+		if (manifestExists && firstSegmentExists) {
+			// Reuse the on-disk HLS output without re-encoding when available.
+			this.logger.debug(`Reusing existing HLS artifacts key=${key}`);
+			const session: HlsSession = {
+				key,
+				filePath,
+				dir,
+				manifestPath,
+				ffmpeg: null,
+				lastAccess: Date.now(),
+			};
+			this.hlsSessions.set(key, session);
+			return session;
+		}
+
+		return this.startHlsPipeline(key, filePath, dir, manifestPath);
+	}
+
 	private async cleanupStaleHlsSessions() {
 		const now = Date.now();
 		for (const [key, session] of this.hlsSessions.entries()) {
 			if (now - session.lastAccess < HLS_SESSION_TTL_MS) continue;
 			this.logger.debug(`Cleaning stale HLS session key=${key}`);
 			try {
-				session.ffmpeg.kill('SIGKILL');
+				session.ffmpeg?.kill('SIGKILL');
 			} catch {
 				// ignore
 			}
 			this.hlsSessions.delete(key);
-			try {
-				await fs.promises.rm(session.dir, { recursive: true, force: true });
-			} catch {
-				// ignore cleanup errors
-			}
+			// Keep segments on disk; they follow torrent retention
 		}
 	}
 
@@ -461,5 +532,85 @@ export class StreamingService implements OnModuleDestroy {
 			}
 		}
 		return { ready: Boolean(probe.ready) };
+	}
+
+	async getDurationSeconds(torrentHash: string): Promise<number | null> {
+		if (!torrentHash) return null;
+		const cached = this.durationCache.get(torrentHash);
+		if (typeof cached === 'number') {
+			return cached;
+		}
+
+		let filePath: string | null = null;
+		try {
+			filePath = await this.torrentService.waitForPlayableFile(torrentHash, 2);
+		} catch {
+			this.logger.debug(`getDurationSeconds: waitForPlayableFile timeout hash=${torrentHash}`);
+			return null;
+		}
+		if (!filePath) return null;
+
+		this.logger.debug(`getDurationSeconds: probing duration hash=${torrentHash} path=${filePath}`);
+
+		try {
+			const duration = await this.probeDuration(filePath);
+			if (typeof duration === 'number' && Number.isFinite(duration) && duration > 0) {
+				this.durationCache.set(torrentHash, duration);
+				this.logger.debug(`getDurationSeconds: durationSeconds=${duration.toFixed(3)} hash=${torrentHash}`);
+				return duration;
+			}
+			this.logger.warn(`getDurationSeconds: invalid duration hash=${torrentHash} duration=${duration}`);
+		} catch (err: any) {
+			this.logger.warn(`getDurationSeconds: ffprobe failed hash=${torrentHash} err=${err?.message || err}`);
+			return null;
+		}
+
+		return null;
+	}
+
+	async cleanupHlsSession(movieId: string, torrentHash: string) {
+		const key = `${movieId}-${torrentHash}`;
+		const session = this.hlsSessions.get(key);
+		if (!session) return;
+		try {
+			session.ffmpeg?.kill('SIGKILL');
+		} catch {
+			// ignore
+		}
+		this.hlsSessions.delete(key);
+		// Keep on-disk artifacts; they may be reused.
+	}
+
+	private async probeDuration(filePath: string): Promise<number | null> {
+		return new Promise((resolve, reject) => {
+			const ffprobe = spawn('ffprobe', [
+				'-v', 'error',
+				'-show_entries', 'format=duration',
+				'-of', 'default=noprint_wrappers=1:nokey=1',
+				filePath,
+			]);
+
+			let output = '';
+			ffprobe.stdout.on('data', (data) => {
+				output += data.toString();
+			});
+
+			ffprobe.on('close', (code) => {
+				if (code !== 0) {
+					return reject(new Error(`ffprobe exited with code ${code}`));
+				}
+				const parsed = parseFloat(output.trim());
+				if (!Number.isFinite(parsed) || parsed <= 0) {
+					return reject(new Error('Invalid duration'));
+				}
+				this.logger.debug(`probeDuration: parsed=${parsed.toFixed(3)}s path=${filePath}`);
+				resolve(parsed);
+			});
+
+			ffprobe.on('error', (err) => {
+				this.logger.warn(`probeDuration: ffprobe error path=${filePath} err=${err?.message || err}`);
+				reject(err);
+			});
+		});
 	}
 }

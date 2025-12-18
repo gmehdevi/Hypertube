@@ -82,7 +82,7 @@ export class UserStatusService {
     // watched flag is treated only as a hint here.
     if (hasProgressUpdate && dto.movieId && !wasWatched) {
       const totalSeconds = await this.getMovieDurationSeconds(dto.movieId);
-      if (totalSeconds && incomingProgress! >= totalSeconds * 0.95) {
+      if (totalSeconds && incomingProgress! >= totalSeconds * 0.99) {
         status.watched = true;
         if (!status.completedAt) {
           status.completedAt = now;

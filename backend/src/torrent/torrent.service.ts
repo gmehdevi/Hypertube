@@ -13,6 +13,9 @@ import {
 export class TorrentService {
 	private readonly api: AxiosInstance;
 	private readonly moviesPath: string;
+	private readonly moviesUid: number | null;
+	private readonly moviesGid: number | null;
+	private readonly torrentSavePaths = new Map<string, string>();
 
 	private cookies: string[] = [];
 
@@ -21,6 +24,10 @@ export class TorrentService {
 		const port = this.configService.get<number>('QBITTORRENT_PORT', 8080);
 
 		this.moviesPath = this.configService.get<string>('MOVIES_PATH', '/var/movies');
+		const uid = this.configService.get<number>('MOVIES_UID', 1000 as any);
+		const gid = this.configService.get<number>('MOVIES_GID', 1000 as any);
+		this.moviesUid = Number.isFinite(uid) ? Number(uid) : null;
+		this.moviesGid = Number.isFinite(gid) ? Number(gid) : null;
 
 		this.api = axios.create({
 			baseURL: `http://${host}:${port}/api/v2`,
@@ -113,6 +120,8 @@ export class TorrentService {
 	// Used by /v1/movies/:id/stream and /v1/movies/:id/torrent-activity (adds or reuses a torrent).
 	async addTorrent(magnetOrUrl: string, savePath?: string): Promise<string | null> {
 		await this.ensureSession();
+		const targetSavePath = savePath || this.moviesPath;
+		await this.ensureWritableDir(targetSavePath);
 
 		const isMagnet = magnetOrUrl.startsWith('magnet:');
 
@@ -123,6 +132,7 @@ export class TorrentService {
 				try {
 					const existing = await this.getTorrentByHash(hashFromMagnet);
 					if (existing) {
+						this.rememberSavePath(hashFromMagnet, existing.save_path || existing.savePath || targetSavePath);
 						await this.configureTorrentForStreaming(hashFromMagnet);
 						return hashFromMagnet;
 					}
@@ -137,7 +147,7 @@ export class TorrentService {
 		if (isMagnet) {
 			const payload = new URLSearchParams({
 				urls: magnetOrUrl,
-				savepath: savePath || this.moviesPath,
+				savepath: targetSavePath,
 				sequentialDownload: 'true',
 				firstLastPiecePriority: 'true',
 				category,
@@ -159,7 +169,7 @@ export class TorrentService {
 					filename: 'download.torrent',
 					contentType: 'application/x-bittorrent',
 				});
-				form.append('savepath', savePath || this.moviesPath);
+				form.append('savepath', targetSavePath);
 				form.append('sequentialDownload', 'true');
 				form.append('firstLastPiecePriority', 'true');
 				form.append('category', category);
@@ -180,12 +190,14 @@ export class TorrentService {
 				hashFromMagnet = this.extractHashFromMagnet(magnetOrUrl);
 			}
 			if (hashFromMagnet) {
+				this.rememberSavePath(hashFromMagnet, targetSavePath);
 				await this.configureTorrentForStreaming(hashFromMagnet);
 				return hashFromMagnet;
 			}
 
 			const byMagnet = await this.findTorrentByMagnet(magnetOrUrl);
 			if (byMagnet?.hash) {
+				this.rememberSavePath(byMagnet.hash, byMagnet.save_path || byMagnet.savePath || targetSavePath);
 				await this.resumeTorrent(byMagnet.hash).catch(() => { });
 				await this.configureTorrentForStreaming(byMagnet.hash);
 				return byMagnet.hash;
@@ -194,6 +206,7 @@ export class TorrentService {
 
 		const byCategory = await this.findTorrentByCategory(category);
 		if (byCategory?.hash) {
+			this.rememberSavePath(byCategory.hash, byCategory.save_path || byCategory.savePath || targetSavePath);
 			await this.configureTorrentForStreaming(byCategory.hash);
 			return byCategory.hash;
 		}
@@ -248,8 +261,8 @@ export class TorrentService {
 	}
 
 	private async configureTorrentForStreaming(hash: string) {
-		await this.enableSequentialDownload(hash).catch(() => {});
-		await this.enableFirstLastPiecePriority(hash).catch(() => {});
+		await this.enableSequentialDownload(hash).catch(() => { });
+		await this.enableFirstLastPiecePriority(hash).catch(() => { });
 	}
 
 	// Used by /v1/movies/:id/stream and /v1/movies/:id/torrent-activity (pauses torrent).
@@ -305,6 +318,50 @@ export class TorrentService {
 		);
 	}
 
+	private rememberSavePath(hash: string, savePath?: string | null) {
+		if (!hash || !savePath) return;
+		this.torrentSavePaths.set(hash, savePath);
+	}
+
+	private async ensureWritableDir(dir: string) {
+		try {
+			await fs.promises.mkdir(dir, { recursive: true, mode: 0o775 });
+		} catch {
+			// ignore mkdir errors, will fail later if path unusable
+		}
+		if (this.moviesUid !== null || this.moviesGid !== null) {
+			try {
+				await fs.promises.chown(
+					dir,
+					this.moviesUid ?? 0,
+					this.moviesGid ?? 0,
+				);
+			} catch {
+				// ignore chown errors; fallback is permissive mode
+			}
+		}
+	}
+
+	getSavePathForMovie(movieId: string): string {
+		return path.join(this.moviesPath, movieId);
+	}
+
+	private async getTorrentSavePath(hash: string): Promise<string | null> {
+		const cached = this.torrentSavePaths.get(hash);
+		if (cached) return cached;
+		try {
+			const info = await this.getTorrentByHash(hash);
+			const savePath = info?.save_path || info?.savePath || null;
+			if (savePath) {
+				this.rememberSavePath(hash, savePath);
+				return savePath;
+			}
+		} catch {
+			// ignore lookup errors
+		}
+		return null;
+	}
+
 	private async getFiles(hash: string): Promise<any[]> {
 		await this.ensureSession();
 		const res = await this.api.get('/torrents/files', {
@@ -316,9 +373,10 @@ export class TorrentService {
 
 	// Lightweight readiness probe used before attaching the stream URL on the frontend.
 	async probePlayableFile(hash: string): Promise<{ ready: boolean; path?: string }> {
+		const savePath = (await this.getTorrentSavePath(hash)) || this.moviesPath;
 		return probePlayableFileHelper(
 			hash,
-			this.moviesPath,
+			savePath,
 			(h) => this.getFiles(h),
 		);
 	}
@@ -328,10 +386,11 @@ export class TorrentService {
 		hash: string,
 		attempts = 20,
 	): Promise<string | null> {
+		const savePath = (await this.getTorrentSavePath(hash)) || this.moviesPath;
 		return waitForPlayableFileHelper(
 			hash,
 			attempts,
-			this.moviesPath,
+			savePath,
 			(h) => this.getFiles(h),
 		);
 	}

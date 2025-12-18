@@ -133,7 +133,7 @@ export class MoviesService {
 		userId?: string,
 		lang?: string,
 		torrentIndex?: number,
-	): Promise<{ ready: boolean }> {
+	): Promise<{ ready: boolean; durationSeconds: number | null }> {
 		const movie = await this.findOne(id, userId, lang);
 
 		let activeHash: string | null = null;
@@ -142,11 +142,17 @@ export class MoviesService {
 		}
 
 		if (!activeHash) {
-			return { ready: false };
+			return { ready: false, durationSeconds: null };
 		}
 
 		const probe = await this.streamSvc.probeReady(movie, activeHash);
-		return { ready: Boolean(probe?.ready) };
+		let durationSeconds: number | null = null;
+		try {
+			durationSeconds = await this.streamSvc.getDurationSeconds(activeHash);
+		} catch {
+			durationSeconds = null;
+		}
+		return { ready: Boolean(probe?.ready), durationSeconds };
 	}
 
 	async stream(
@@ -176,7 +182,7 @@ export class MoviesService {
 				(typeof movie.runtimeMinutes === 'number' && movie.runtimeMinutes > 0
 					? movie.runtimeMinutes * 60
 					: null);
-			if (totalSeconds && status.progressSeconds >= totalSeconds * 0.95) {
+			if (totalSeconds && status.progressSeconds >= totalSeconds * 0.99) {
 				// Progress is effectively at the end; treat this as "finished"
 				// and default to starting from the beginning.
 				startAtSeconds = 0;
