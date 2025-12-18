@@ -8,8 +8,8 @@
               v-model="provider"
               density="comfortable"
             >
+            <v-btn value="archive" size="small">Internet Archive</v-btn>
               <v-btn value="tmdb" size="small">TMDb</v-btn>
-              <v-btn value="archive" size="small">Internet Archive</v-btn>
             </v-btn-toggle>
           </div>
           <div class="d-flex ga-2 flex-wrap">
@@ -171,7 +171,7 @@ let observer: IntersectionObserver | null = null;
 let reloadTimeout: number | null = null;
 let lastRequestId = 0;
 
-const provider = ref<'tmdb' | 'archive'>('tmdb');
+const provider = ref<'tmdb' | 'archive'>('archive');
 const sortBy = ref<'title' | 'year' | 'rating'>('title');
 const sortOrder = ref<'ASC' | 'DESC'>('ASC');
 const minRating = ref(0);

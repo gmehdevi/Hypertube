@@ -244,9 +244,26 @@ export class TorrentService {
 		return true;
 	}
 
-	// Used by /v1/movies/:id/stream and /v1/movies/:id/torrent-activity (prioritizes first/last pieces).
+	// Used by /v1/movies/:id/stream and /v1/movies/:id/torrent-activity.
 	async enableFirstLastPiecePriority(hash: string) {
 		await this.ensureSession();
+		try {
+			const torrent = await this.getTorrentByHash(hash);
+			const prioValue =
+				torrent?.f_l_piece_prio ??
+				torrent?.fLPiecePrio ??
+				torrent?.firstLastPiecePrio ??
+				torrent?.firstLastPiecePriority;
+			const isPrioritized =
+				prioValue === true ||
+				prioValue === 'true' ||
+				prioValue === 1;
+			if (isPrioritized) {
+				return true;
+			}
+		} catch {
+		}
+
 		await this.api.post(
 			'/torrents/toggleFirstLastPiecePrio',
 			new URLSearchParams({ hashes: hash }).toString(),
