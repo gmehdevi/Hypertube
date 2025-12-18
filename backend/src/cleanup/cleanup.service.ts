@@ -23,8 +23,8 @@ export class CleanupService implements OnModuleInit {
 	}
 
 	onModuleInit() {
-		//cron.schedule('0 3 * * *', () => this.handleCleanup());
-		cron.schedule('* * * * *', () => this.handleCleanup()); // toutes les 1 minutes
+		cron.schedule('0 3 * * *', () => this.handleCleanup());
+		//cron.schedule('* * * * *', () => this.handleCleanup()); // toutes les 1 minutes
 	}
 
 	async handleCleanup() {
@@ -63,9 +63,9 @@ export class CleanupService implements OnModuleInit {
 			const stat = await fs.promises.stat(fullPath);
 			const ageDays = (now - stat.mtimeMs) / (1000 * 60 * 60 * 24);
 
-			//if (ageDays <= 30) {
-			//	continue;
-			//}
+			if (ageDays <= 30) {
+				continue;
+			}
 
 			// Try to infer a movie identifier from the file path. For torrents
 			// managed by qBittorrent, the immediate subdirectory under the
@@ -77,7 +77,7 @@ export class CleanupService implements OnModuleInit {
 
 			if (movieId) {
 				const hasRecentWatch = await this.hasRecentWatchForMovie(movieId, 30);
-				if (!hasRecentWatch) continue;
+				if (hasRecentWatch) continue;
 
 				// If we have a movie association and the file is stale, remove the whole movie directory (including HLS).
 				const relativeFromRoot = path.relative(this.moviesPath, fullPath);
@@ -87,15 +87,13 @@ export class CleanupService implements OnModuleInit {
 				// Delete the root movie directory (first segment under moviesPath) so we remove all torrent folders for the same movie.
 				const movieDir = topLevelDir ? path.join(this.moviesPath, topLevelDir) : path.dirname(fullPath);
 				if (deletedMovieDirs.has(movieDir)) {
-					console.log(`Skipping deletion of already deleted movie directory: ${movieDir}`);
 					continue;
 				}
 
 				// Guard against accidental deletion of the root moviesPath.
 				if (movieDir.startsWith(this.moviesPath) && movieDir !== this.moviesPath) {
 					try {
-						console.log(`Deleting movie directory: ${movieDir}`);
-						//await fs.promises.rm(movieDir, { recursive: true, force: true });
+						await fs.promises.rm(movieDir, { recursive: true, force: true });
 						deletedMovieDirs.add(movieDir);
 					} catch { }
 					continue;
@@ -103,8 +101,7 @@ export class CleanupService implements OnModuleInit {
 			}
 
 			// Fallback: delete only the file when no movie association was found.
-			console.log(`Deleting unassociated file: ${fullPath}`);
-			//await fs.promises.unlink(fullPath);
+			await fs.promises.unlink(fullPath);
 		}
 	}
 

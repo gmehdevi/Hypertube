@@ -352,15 +352,12 @@ const waitForStreamReady = async (): Promise<boolean> => {
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
-      const res = await request<{ ready: boolean; durationSeconds: number | null }>(
+      const res = await request<{ ready: boolean }>(
         'get',
         `/movies/${props.movieId}/stream/check`,
         { params: paramsBase },
       );
       if (res?.ready) {
-        if (typeof res.durationSeconds === 'number' && Number.isFinite(res.durationSeconds)) {
-          streamDurationSeconds.value = res.durationSeconds;
-        }
         return true;
       }
     } catch {
