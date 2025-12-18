@@ -26,23 +26,15 @@ export class StreamingService implements OnModuleDestroy {
 	private readonly logger = new Logger(StreamingService.name);
 	private readonly hlsSessions = new Map<string, HlsSession>();
 	private readonly durationCache = new Map<string, number>();
-	private cleanupTimer: NodeJS.Timeout;
 
 	constructor(
 		private readonly torrentService: TorrentService,
 		private readonly subs: SubtitlesService,
 		@InjectRepository(Movie)
 		private readonly movieRepository: Repository<Movie>,
-	) {
-		this.cleanupTimer = setInterval(() => {
-			this.cleanupStaleHlsSessions().catch((err) =>
-				this.logger.debug(`cleanupStaleHlsSessions error: ${err?.message || err}`),
-			);
-		}, 60_000);
-	}
+	) {	}
 
 	onModuleDestroy() {
-		clearInterval(this.cleanupTimer);
 		for (const session of this.hlsSessions.values()) {
 			try {
 				session.ffmpeg?.kill('SIGKILL');
@@ -430,20 +422,6 @@ export class StreamingService implements OnModuleDestroy {
 		return this.startHlsPipeline(key, filePath, dir, manifestPath);
 	}
 
-	private async cleanupStaleHlsSessions() {
-		const now = Date.now();
-		for (const [key, session] of this.hlsSessions.entries()) {
-			if (now - session.lastAccess < HLS_SESSION_TTL_MS) continue;
-			this.logger.debug(`Cleaning stale HLS session key=${key}`);
-			try {
-				session.ffmpeg?.kill('SIGKILL');
-			} catch {
-				// ignore
-			}
-			this.hlsSessions.delete(key);
-			// Keep segments on disk; they follow torrent retention
-		}
-	}
 
 	private async waitForFile(target: string, timeoutMs = 20_000) {
 		const start = Date.now();
