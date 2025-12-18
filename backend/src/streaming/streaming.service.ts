@@ -46,7 +46,6 @@ export class StreamingService {
 		movie: Movie,
 		res: Response,
 		range?: string,
-		preferredLang?: string,
 		torrentHash?: string,
 		startAtSeconds?: number,// playback
 	) {
@@ -87,21 +86,8 @@ export class StreamingService {
 
 		this.logger.log(`Streaming from file movie=${movie.id} path=${filePath}`);
 
-		// Everything going through ffmpeg just works better
-		const ext = path.extname(filePath).toLowerCase();
-		if (ext === '.mp4' || ext === '.m4v') {
-			this.logger.log(`Transcoding MP4/M4V for compatibility: ${filePath}`);
-			return this.streamFromFfmpeg(filePath, res, range);
-		}
-
-		// Vérifier si le format nécessite une conversion
-		if (this.needsConversion(filePath)) {
-			this.logger.log(`File format requires conversion: ${filePath}`);
-			return this.streamFromFfmpeg(filePath, res, range);
-		}
-
-		// Streamer directement le fichier avec Range support complet
-		return this.streamFromFile(filePath, res, range);
+		this.logger.log(`File format requires conversion: ${filePath}`);
+		return this.streamFromFfmpeg(filePath, res, range);
 	}
 
 	async streamHlsManifest(
@@ -163,7 +149,7 @@ export class StreamingService {
 				`streamHlsManifest failed movie=${movie.id} hash=${torrentHash}: ${err?.message || err}`,
 			);
 			if (!res.headersSent) {
-				res.status(500).send('HLS manifest error');
+				res.status(204).send('HLS manifest error');
 			}
 		}
 	}
@@ -215,74 +201,6 @@ export class StreamingService {
 		// add mkv
 		const unsupportedFormats = ['.mkv', '.avi', '.flv', '.wmv', '.mpg', '.mpeg', '.3gp', '.rm', '.ogv'];
 		return unsupportedFormats.includes(ext);
-	}
-
-	private streamFromFile(filePath: string, res: Response, range?: string) {
-		fs.stat(filePath, (err, stat) => {
-			if (err) {
-				this.logger.error(`File stat error: ${err.message}`);
-				res.status(500).send('Internal server error');
-				return;
-			}
-
-			const fileSize = stat.size;
-			const contentType = this.getContentType(filePath);
-
-			if (!range) {
-				// Pas de Range request, envoyer tout le fichier
-				this.logger.log(`Streaming full file: ${filePath} (${(fileSize / 1024 / 1024).toFixed(2)}MB)`);
-				res.writeHead(200, {
-					'Content-Type': contentType,
-					'Content-Length': fileSize,
-					'Accept-Ranges': 'bytes',
-				});
-				fs.createReadStream(filePath).pipe(res);
-				return;
-			}
-
-			// Parse Range header: "bytes=start-end"
-			const parts = range.replace(/bytes=/, '').split('-');
-			const start = parseInt(parts[0], 10);
-			const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-			const chunkSize = end - start + 1;
-
-			this.logger.log(
-				`Streaming range: ${range} -> bytes ${start}-${end}/${fileSize} (${(chunkSize / 1024).toFixed(2)}KB)`
-			);
-
-			res.writeHead(206, {
-				'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-				'Accept-Ranges': 'bytes',
-				'Content-Length': chunkSize,
-				'Content-Type': contentType,
-			});
-
-			const stream = fs.createReadStream(filePath, { start, end });
-
-			let bytesStreamed = 0;
-			stream.on('data', (chunk) => {
-				bytesStreamed += chunk.length;
-			});
-
-			stream.on('error', (streamErr) => {
-				this.logger.error(`Stream error after ${bytesStreamed} bytes: ${streamErr.message}`);
-				if (!res.headersSent) {
-					res.status(500).send('Stream error');
-				}
-			});
-
-			stream.on('end', () => {
-				this.logger.log(`Stream completed: ${start}-${end} (sent ${bytesStreamed} bytes)`);
-			});
-
-			res.on('close', () => {
-				if (bytesStreamed < chunkSize) {
-					this.logger.warn(`Client closed connection after receiving ${bytesStreamed}/${chunkSize} bytes`);
-				}
-			});
-
-			stream.pipe(res);
-		});
 	}
 
 	private async streamFromFfmpeg(filePath: string, res: Response, range?: string) {
@@ -353,7 +271,7 @@ export class StreamingService {
 		ffmpeg.on('error', (error) => {
 			this.logger.error(`ffmpeg process error: ${error.message}`);
 			if (!res.headersSent) {
-				res.status(500).send('Conversion error');
+				res.status(409).send('Conversion impossible');
 			}
 		});
 

@@ -45,7 +45,6 @@ export class MoviesController {
 		return this.moviesService.streamHls(
 			id,
 			res,
-			user?.preferredLanguage,
 			index,
 			user?.id,
 			token,
@@ -109,7 +108,6 @@ export class MoviesController {
 			id,
 			res,
 			range,
-			user?.preferredLanguage,
 			index,
 			user?.id,
 		);

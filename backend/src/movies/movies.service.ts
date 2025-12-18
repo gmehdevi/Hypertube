@@ -153,11 +153,10 @@ export class MoviesService {
 		id: string,
 		res: Response,
 		range?: string,
-		lang?: string,
 		torrentIndex?: number,
 		userId?: string,
 	) {
-		const movie = await this.findOne(id, userId, lang);
+		const movie = await this.findOne(id, userId);
 
 		const activeHash = await this.ensureActiveHashForPlayback(
 			movie,
@@ -205,7 +204,6 @@ export class MoviesService {
 			movie,
 			res,
 			range,
-			lang,
 			activeHash || undefined,
 			startAtSeconds,
 		);
