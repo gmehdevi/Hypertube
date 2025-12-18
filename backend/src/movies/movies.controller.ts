@@ -36,6 +36,7 @@ export class MoviesController {
 		@Query('lang') lang?: string,
 		@Query('torrentIndex') torrentIndex?: string,
 		@Query('token') token?: string,
+		@Headers('authorization') authHeader?: string,
 		@CurrentUser() user?: User,
 	) {
 		const index =
@@ -43,13 +44,20 @@ export class MoviesController {
 				? Number.parseInt(torrentIndex, 10)
 				: undefined;
 
+		// Extraire le token pour l'injecter dans les URLs des segments HLS
+		// Le token peut venir de ?token= ou du header Authorization Bearer
+		let authToken = token;
+		if (!authToken && authHeader?.startsWith('Bearer ')) {
+			authToken = authHeader.substring(7);
+		}
+
 		return this.moviesService.streamHls(
 			id,
 			res,
 			lang || user?.preferredLanguage,
 			index,
 			user?.id,
-			token,
+			authToken,
 		);
 	}
 

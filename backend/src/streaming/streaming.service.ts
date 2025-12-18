@@ -1,4 +1,4 @@
-import { Injectable, Logger, HttpException, HttpStatus } from '@nestjs/common';
+import { Injectable, Logger, HttpException, HttpStatus, OnModuleDestroy } from '@nestjs/common';
 import { Response } from 'express';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -22,22 +22,33 @@ type HlsSession = {
 const HLS_SESSION_TTL_MS = 2 * 60 * 1000; // 2 minutes of inactivity
 
 @Injectable()
-export class StreamingService {
+export class StreamingService implements OnModuleDestroy {
 	private readonly logger = new Logger(StreamingService.name);
 	private readonly hlsSessions = new Map<string, HlsSession>();
+	private cleanupTimer: NodeJS.Timeout;
 
 	constructor(
 		private readonly torrentService: TorrentService,
 		private readonly subs: SubtitlesService,
 		@InjectRepository(Movie)
 		private readonly movieRepository: Repository<Movie>,
-	) { }
+	) {
+		this.cleanupTimer = setInterval(() => {
+			this.cleanupStaleHlsSessions().catch((err) =>
+				this.logger.debug(`cleanupStaleHlsSessions error: ${err?.message || err}`),
+			);
+		}, 60_000);
+	}
 
-	private cleanupTimer = setInterval(() => {
-		this.cleanupStaleHlsSessions().catch((err) =>
-			this.logger.debug(`cleanupStaleHlsSessions error: ${err?.message || err}`),
-		);
-	}, 60_000);
+	onModuleDestroy() {
+		clearInterval(this.cleanupTimer);
+		for (const session of this.hlsSessions.values()) {
+			try {
+				session.ffmpeg.kill('SIGKILL');
+			} catch { }
+		}
+		this.hlsSessions.clear();
+	}
 
 
 	// Let Movie and Torrent Service handle source selection and
@@ -56,12 +67,9 @@ export class StreamingService {
 		);
 
 		if (!torrentHash) {
-			// Since we dont handle torrent anymore we just give up
-			this.logger.debug(
-				`No active torrent for movie=${movie.id}`,
-			);
+			this.logger.debug(`No active torrent for movie=${movie.id}`);
 			if (!res.headersSent) {
-				res.status(204).end();
+				res.status(404).end();
 			}
 			return;
 		}
@@ -69,9 +77,8 @@ export class StreamingService {
 		// Attendre qu'un fichier soit disponible pour le streaming.
 		const filePath = await this.torrentService.waitForPlayableFile(torrentHash, 20);
 		if (!filePath) {
-			// return 204 to front so it doesnt show error
 			if (!res.headersSent) {
-				res.status(204).end();
+				res.status(404).end();
 			}
 			return;
 		}
@@ -85,24 +92,19 @@ export class StreamingService {
 		});
 
 		this.logger.log(`Streaming from file movie=${movie.id} path=${filePath}`);
-
-		this.logger.log(`File format requires conversion: ${filePath}`);
-		return this.streamFromFfmpeg(filePath, res, range);
+		return this.streamFromFfmpeg(filePath, res, range, startAtSeconds);
 	}
 
 	async streamHlsManifest(
 		movie: Movie,
 		res: Response,
-		preferredLang?: string,
 		torrentHash?: string,
 		torrentIndex?: number,
 		authToken?: string,
 	) {
 		if (!torrentHash) {
-			this.logger.debug(
-				`streamHlsManifest: no active torrent for movie=${movie.id}`,
-			);
-			return res.status(204).end();
+			this.logger.debug(`streamHlsManifest: no active torrent for movie=${movie.id}`);
+			return res.status(404).end();
 		}
 
 		try {
@@ -149,7 +151,7 @@ export class StreamingService {
 				`streamHlsManifest failed movie=${movie.id} hash=${torrentHash}: ${err?.message || err}`,
 			);
 			if (!res.headersSent) {
-				res.status(204).send('HLS manifest error');
+				res.status(500).send('HLS manifest error');
 			}
 		}
 	}
@@ -158,7 +160,6 @@ export class StreamingService {
 		movie: Movie,
 		segmentName: string,
 		res: Response,
-		preferredLang?: string,
 		torrentHash?: string,
 	) {
 		if (!torrentHash) {
@@ -195,22 +196,25 @@ export class StreamingService {
 		}
 	}
 
-	private needsConversion(filePath: string): boolean {
-		const ext = path.extname(filePath).toLowerCase();
-		// Formats non supportés nativement par les navigateurs modernes
-		// add mkv
-		const unsupportedFormats = ['.mkv', '.avi', '.flv', '.wmv', '.mpg', '.mpeg', '.3gp', '.rm', '.ogv'];
-		return unsupportedFormats.includes(ext);
-	}
+	private async streamFromFfmpeg(
+		filePath: string,
+		res: Response,
+		range?: string,
+		startAtSeconds?: number,
+	) {
+		this.logger.log(
+			`Starting ffmpeg streaming: ${filePath} startAt=${startAtSeconds ?? 0}s`,
+		);
 
-	private async streamFromFfmpeg(filePath: string, res: Response, range?: string) {
-		this.logger.log(`Starting ffmpeg conversion and streaming: ${filePath}`);
-
-		// Arguments ffmpeg pour streaming MP4
 		const args = ['-i', filePath];
 
+		// Si on a une position de démarrage (resume), l'utiliser
+		if (startAtSeconds && startAtSeconds > 0) {
+			args.push('-ss', startAtSeconds.toString());
+		}
+
 		// Support des Range requests avec calcul précis via ffprobe
-		if (range) {
+		if (range && !startAtSeconds) {
 			const match = range.match(/bytes=(\d+)-/);
 			if (match) {
 				const startByte = parseInt(match[1], 10);
@@ -271,7 +275,7 @@ export class StreamingService {
 		ffmpeg.on('error', (error) => {
 			this.logger.error(`ffmpeg process error: ${error.message}`);
 			if (!res.headersSent) {
-				res.status(409).send('Conversion impossible');
+				res.status(500).send('Streaming error');
 			}
 		});
 

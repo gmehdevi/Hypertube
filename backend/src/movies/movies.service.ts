@@ -190,16 +190,6 @@ export class MoviesService {
 			startAtSeconds = 0;
 		}
 
-		// Debug hook for future resume‑playback implementation. This logs
-		// the user/movie/torrent triple together with the current progress
-		// so that we can later wire a proper "resume from last position"
-		// feature on top of this data.
-		if (userId && activeHash) {
-			const progressSeconds = status?.progressSeconds ?? 0;
-			const watched = status?.watched ?? false;
-			const durationSeconds = movie.durationSeconds ?? null;
-		}
-
 		return this.streamSvc.stream(
 			movie,
 			res,
@@ -229,7 +219,6 @@ export class MoviesService {
 		return this.streamSvc.streamHlsManifest(
 			movie,
 			res,
-			lang,
 			activeHash || undefined,
 			typeof torrentIndex === 'number' ? torrentIndex : undefined,
 			authToken,
@@ -257,7 +246,6 @@ export class MoviesService {
 			movie,
 			segment,
 			res,
-			lang,
 			activeHash || undefined,
 		);
 	}
