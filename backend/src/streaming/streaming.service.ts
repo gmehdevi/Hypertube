@@ -383,24 +383,6 @@ export class StreamingService {
 		throw new Error(`File not ready within ${timeoutMs}ms: ${target}`);
 	}
 
-	private getContentType(filePath: string) {
-		const ext = path.extname(filePath).toLowerCase();
-		const types: Record<string, string> = {
-			'.mp4': 'video/mp4',
-			'.mkv': 'video/x-matroska',
-			'.avi': 'video/x-msvideo',
-			'.mov': 'video/quicktime',
-			'.webm': 'video/webm',
-			'.flv': 'video/x-flv',
-			'.wmv': 'video/x-ms-wmv',
-			'.m4v': 'video/x-m4v',
-			'.mpg': 'video/mpeg',
-			'.mpeg': 'video/mpeg',
-			'.3gp': 'video/3gpp',
-		};
-		return types[ext] || 'video/mp4'; // Fallback à video/mp4
-	}
-
 	private async calculateSeekPosition(filePath: string, startByte: number): Promise<number> {
 		return new Promise((resolve, reject) => {
 			// Utiliser ffprobe pour obtenir la durée et la taille

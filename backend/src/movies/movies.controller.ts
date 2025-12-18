@@ -33,6 +33,7 @@ export class MoviesController {
 	streamHls(
 		@Param('id') id: string,
 		@Res() res: Response,
+		@Query('lang') lang?: string,
 		@Query('torrentIndex') torrentIndex?: string,
 		@Query('token') token?: string,
 		@CurrentUser() user?: User,
@@ -45,6 +46,7 @@ export class MoviesController {
 		return this.moviesService.streamHls(
 			id,
 			res,
+			lang || user?.preferredLanguage,
 			index,
 			user?.id,
 			token,
