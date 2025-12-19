@@ -8,58 +8,58 @@ import * as path from 'path';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 
 async function bootstrap() {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
-    bufferLogs: true,
-  });
+	const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+		bufferLogs: true,
+	});
 
-  const configService = app.get(ConfigService);
-  const nodeEnv = configService.get<string>('app.nodeEnv', 'development');
-  const origins =
-    (configService.get<string>('APP_ORIGIN') ||
-      configService.get<string>('FRONTEND_URL') ||
-      'http://localhost:5173,http://127.0.0.1:5173')
-      .split(',')
-      .map((o) => o.trim())
-      .filter(Boolean);
+	const configService = app.get(ConfigService);
+	const nodeEnv = configService.get<string>('app.nodeEnv', 'development');
+	const origins =
+		(configService.get<string>('APP_ORIGIN') ||
+			configService.get<string>('FRONTEND_URL') ||
+			'http://localhost:5173,http://127.0.0.1:5173')
+			.split(',')
+			.map((o) => o.trim())
+			.filter(Boolean);
 
-  app.use(
-    helmet({
-      crossOriginResourcePolicy: { policy: 'cross-origin' },
-      crossOriginEmbedderPolicy: false,
-    }),
-  );
-  app.use((_req, res, next) => {
-    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-    next();
-  });
+	app.use(
+		helmet({
+			crossOriginResourcePolicy: { policy: 'cross-origin' },
+			crossOriginEmbedderPolicy: false,
+		}),
+	);
+	app.use((_req, res, next) => {
+		res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+		next();
+	});
 
-  app.enableCors({
-    origin: nodeEnv === 'production' ? origins : true,
-    credentials: true,
-    methods: '*',
-    allowedHeaders: '*',
-  });
+	app.enableCors({
+		origin: nodeEnv === 'production' ? origins : true,
+		credentials: true,
+		methods: '*',
+		allowedHeaders: '*',
+		exposedHeaders: ['Content-Range', 'Accept-Ranges', 'Content-Length', 'X-Available-Bytes', 'X-Progressive-Seek'],
+	});
 
+	app.enableVersioning({
+		type: VersioningType.URI,
+		defaultVersion: '1',
+	});
+	app.useGlobalPipes(
+		new ValidationPipe({
+			whitelist: true,
+			transform: true,
+			forbidNonWhitelisted: true,
+			transformOptions: { enableImplicitConversion: true },
+		}),
+	);
+	app.useStaticAssets(path.join(process.cwd(), 'uploads'), {
+		prefix: '/uploads/',
+	});
+	app.useGlobalFilters(new AllExceptionsFilter());
 
-  app.enableVersioning({
-    type: VersioningType.URI,
-    defaultVersion: '1',
-  });
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      transform: true,
-      forbidNonWhitelisted: true,
-      transformOptions: { enableImplicitConversion: true },
-    }),
-  );
-  app.useStaticAssets(path.join(process.cwd(), 'uploads'), {
-    prefix: '/uploads/',
-  });
-  app.useGlobalFilters(new AllExceptionsFilter());
-
-  const port = configService.get<number>('app.port', 3000);
-  await app.listen(port);
+	const port = configService.get<number>('app.port', 3000);
+	await app.listen(port);
 }
 
 bootstrap();

@@ -248,8 +248,8 @@ export class TorrentService {
 	}
 
 	private async configureTorrentForStreaming(hash: string) {
-		await this.enableSequentialDownload(hash).catch(() => {});
-		await this.enableFirstLastPiecePriority(hash).catch(() => {});
+		await this.enableSequentialDownload(hash).catch(() => { });
+		await this.enableFirstLastPiecePriority(hash).catch(() => { });
 	}
 
 	// Used by /v1/movies/:id/stream and /v1/movies/:id/torrent-activity (pauses torrent).
@@ -305,6 +305,10 @@ export class TorrentService {
 		);
 	}
 
+	async getTorrentFiles(hash: string): Promise<any[]> {
+		return this.getFiles(hash);
+	}
+
 	private async getFiles(hash: string): Promise<any[]> {
 		await this.ensureSession();
 		const res = await this.api.get('/torrents/files', {
@@ -312,6 +316,34 @@ export class TorrentService {
 			headers: this.authHeaders,
 		});
 		return res.data || [];
+	}
+
+	/**
+	 * Get the number of bytes actually downloaded for a specific file in a torrent
+	 * Used to limit seeking to only what's available
+	 */
+	async getAvailableBytes(hash: string, targetFilePath: string): Promise<number> {
+		try {
+			const files = await this.getFiles(hash);
+			if (!files || files.length === 0) return 0;
+
+			// Find the target file by matching the end of the path
+			const targetBasename = path.basename(targetFilePath);
+			const targetFile = files.find((f: any) => {
+				const fileName = f.name || '';
+				return fileName.endsWith(targetBasename);
+			});
+
+			if (!targetFile) return 0;
+
+			const fileSize = Number(targetFile.size) || 0;
+			const progress = Number(targetFile.progress) || 0;
+			const availableBytes = Math.floor(fileSize * progress);
+
+			return availableBytes;
+		} catch (err: any) {
+			return 0;
+		}
 	}
 
 	// Lightweight readiness probe used before attaching the stream URL on the frontend.

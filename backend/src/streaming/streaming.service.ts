@@ -1,49 +1,54 @@
-import { Injectable, Logger, HttpException, HttpStatus } from '@nestjs/common';
-import { Response } from 'express';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Request, Response } from 'express';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { isUUID } from 'class-validator';
 import { Movie } from '../movies/entities/movie.entity';
 import { TorrentService } from '../torrent/torrent.service';
 import { SubtitlesService } from '../subtitles/subtitles.service';
+import { StreamingMetricsService } from './streaming-metrics.service';
 import * as fs from 'fs';
 import * as path from 'path';
-import { spawn, ChildProcessWithoutNullStreams } from 'child_process';
-
-type HlsSession = {
-	key: string;
-	filePath: string;
-	dir: string;
-	manifestPath: string;
-	ffmpeg: ChildProcessWithoutNullStreams;
-	lastAccess: number;
-};
-
-const HLS_SESSION_TTL_MS = 2 * 60 * 1000; // 2 minutes of inactivity
+import { spawn, ChildProcess } from 'child_process';
+import { ConfigService } from '@nestjs/config';
+import { randomUUID } from 'crypto';
 
 @Injectable()
-export class StreamingService {
+export class StreamingService implements OnModuleDestroy {
 	private readonly logger = new Logger(StreamingService.name);
-	private readonly hlsSessions = new Map<string, HlsSession>();
+	private readonly MAX_CONCURRENT_FFMPEG = 5;
+	private readonly activeFfmpegProcesses = new Set<ChildProcess>();
+	private readonly moviesPath: string;
 
 	constructor(
 		private readonly torrentService: TorrentService,
 		private readonly subs: SubtitlesService,
+		private readonly configService: ConfigService,
+		private readonly metrics: StreamingMetricsService,
 		@InjectRepository(Movie)
 		private readonly movieRepository: Repository<Movie>,
-	) { }
+	) {
+		this.moviesPath = this.configService.get<string>('MOVIES_PATH', '/var/movies');
+	}
 
-	private cleanupTimer = setInterval(() => {
-		this.cleanupStaleHlsSessions().catch((err) =>
-			this.logger.debug(`cleanupStaleHlsSessions error: ${err?.message || err}`),
-		);
-	}, 60_000);
+	onModuleDestroy() {
+		// Kill all active FFmpeg processes on shutdown
+		for (const proc of this.activeFfmpegProcesses) {
+			try {
+				proc.kill('SIGTERM');
+			} catch {
+				// ignore
+			}
+		}
+		this.activeFfmpegProcesses.clear();
+	}
 
 
 	// Let Movie and Torrent Service handle source selection and
 	// allow Stream service to focus on streaming from a given source
 	async stream(
 		movie: Movie,
+		req: Request,
 		res: Response,
 		range?: string,
 		torrentHash?: string,
@@ -56,12 +61,11 @@ export class StreamingService {
 		);
 
 		if (!torrentHash) {
-			// Since we dont handle torrent anymore we just give up
 			this.logger.debug(
 				`No active torrent for movie=${movie.id}`,
 			);
 			if (!res.headersSent) {
-				res.status(204).end();
+				res.status(404).json({ error: 'No active torrent' });
 			}
 			return;
 		}
@@ -69,15 +73,13 @@ export class StreamingService {
 		// Attendre qu'un fichier soit disponible pour le streaming.
 		const filePath = await this.torrentService.waitForPlayableFile(torrentHash, 20);
 		if (!filePath) {
-			// return 204 to front so it doesnt show error
 			if (!res.headersSent) {
-				res.status(204).end();
+				res.status(503).json({ error: 'File not ready yet, please retry' });
 			}
 			return;
 		}
 
 		// Update movie storagePath so we can delete it 30 days after last watched
-		// more practical to place it here after we know what file is being used
 		await this.rememberStoragePath(movie, filePath).catch((err: any) => {
 			this.logger.debug(
 				`Failed to remember storagePath for movie=${movie.id}: ${err?.message || String(err)}`,
@@ -86,127 +88,225 @@ export class StreamingService {
 
 		this.logger.log(`Streaming from file movie=${movie.id} path=${filePath}`);
 
-		this.logger.log(`File format requires conversion: ${filePath}`);
-		return this.streamFromFfmpeg(filePath, res, range);
-	}
-
-	async streamHlsManifest(
-		movie: Movie,
-		res: Response,
-		preferredLang?: string,
-		torrentHash?: string,
-		torrentIndex?: number,
-		authToken?: string,
-	) {
-		if (!torrentHash) {
-			this.logger.debug(
-				`streamHlsManifest: no active torrent for movie=${movie.id}`,
-			);
-			return res.status(204).end();
-		}
-
-		try {
-			const filePath = await this.torrentService.waitForPlayableFile(torrentHash, 20);
-			if (!filePath) {
-				throw new HttpException(
-					'Torrent is still starting or has no playable video file yet. Please wait a bit and try again.',
-					HttpStatus.NO_CONTENT,
-				);
-			}
-
-			const sessionKey = `${movie.id}-${torrentHash}`;
-			const session = await this.ensureHlsSession(sessionKey, filePath);
-			await this.waitForFile(session.manifestPath, 60_000);
-			// Ensure the first segment exists before serving the manifest to reduce initial 404s.
-			const firstSegment = path.join(session.dir, 'segment_00000.ts');
-			try {
-				await this.waitForFile(firstSegment, 60_000);
-			} catch {
-				// If the first segment is still not ready, continue; segment handler also waits.
-			}
-
-			const raw = await fs.promises.readFile(session.manifestPath, 'utf8');
-			// If ffmpeg has finished, append EXT-X-ENDLIST so players know the stream is complete.
-			const ffmpegDone = session.ffmpeg.exitCode !== null;
-			const manifestWithEnd = ffmpegDone && !raw.includes('#EXT-X-ENDLIST')
-				? raw.trimEnd() + '\n#EXT-X-ENDLIST\n'
-				: raw;
-			const qs = new URLSearchParams();
-			if (authToken) qs.set('token', authToken);
-			if (typeof torrentIndex === 'number') qs.set('torrentIndex', String(torrentIndex));
-			const querySuffix = qs.toString();
-			const manifest = querySuffix
-				? manifestWithEnd.replace(/^(.*segment_\d+\.ts)$/gm, `$1?${querySuffix}`)
-				: manifestWithEnd;
-
-			res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-			res.setHeader('Cache-Control', 'no-cache');
-			res.status(200).send(manifest);
-
-			session.lastAccess = Date.now();
-		} catch (err: any) {
-			this.logger.error(
-				`streamHlsManifest failed movie=${movie.id} hash=${torrentHash}: ${err?.message || err}`,
-			);
-			if (!res.headersSent) {
-				res.status(204).send('HLS manifest error');
-			}
-		}
-	}
-
-	async streamHlsSegment(
-		movie: Movie,
-		segmentName: string,
-		res: Response,
-		preferredLang?: string,
-		torrentHash?: string,
-	) {
-		if (!torrentHash) {
-			this.logger.debug(
-				`streamHlsSegment: no active torrent for movie=${movie.id} segment=${segmentName}`,
-			);
-			return res.status(404).end();
-		}
-
-		try {
-			const filePath = await this.torrentService.waitForPlayableFile(torrentHash, 10);
-			if (!filePath) {
-				return res.status(404).end();
-			}
-
-			const sessionKey = `${movie.id}-${torrentHash}`;
-			const session = await this.ensureHlsSession(sessionKey, filePath);
-			const segmentPath = path.join(session.dir, segmentName);
-			await this.waitForFile(segmentPath, 15_000);
-
-			const stat = await fs.promises.stat(segmentPath);
+		// HEAD requests for FFmpeg transcoding: return basic headers without starting process
+		const compatible = await this.isDirectStreamCompatible(filePath);
+		if (!compatible && req.method === 'HEAD') {
+			// For FFmpeg transcode + HEAD: just return headers, don't start process
+			this.logger.debug(`HEAD request for FFmpeg stream, returning 200 without starting process`);
 			res.writeHead(200, {
-				'Content-Type': 'video/mp2t',
-				'Content-Length': stat.size,
+				'Content-Type': 'video/mp4',
 				'Cache-Control': 'no-cache',
 			});
-			fs.createReadStream(segmentPath).pipe(res);
-			session.lastAccess = Date.now();
-		} catch (err: any) {
-			this.logger.debug(
-				`streamHlsSegment: segment not ready segment=${segmentName} err=${err?.message || err}`,
-			);
-			if (!res.headersSent) res.status(404).end();
+			res.end();
+			return;
+		}
+
+		// Decide streaming strategy based on actual codecs, not just file extension
+		if (compatible) {
+			this.logger.log(`Direct streaming (browser-compatible codecs): ${filePath}`);
+			return this.streamDirect(filePath, res, range, torrentHash);
+		} else {
+			this.logger.log(`FFmpeg conversion required for ${path.extname(filePath)} (incompatible codecs)`);
+			return this.streamWithFfmpeg(filePath, res, range);
 		}
 	}
 
-	private needsConversion(filePath: string): boolean {
-		const ext = path.extname(filePath).toLowerCase();
-		// Formats non supportés nativement par les navigateurs modernes
-		// add mkv
-		const unsupportedFormats = ['.mkv', '.avi', '.flv', '.wmv', '.mpg', '.mpeg', '.3gp', '.rm', '.ogv'];
-		return unsupportedFormats.includes(ext);
+	private sanitizeFilePath(filePath: string): string {
+		// Normalize and resolve path to prevent traversal attacks
+		const normalized = path.normalize(filePath);
+		const resolved = path.resolve(normalized);
+		const moviesPath = path.resolve(this.moviesPath);
+
+		// Ensure file is within movies directory
+		if (!resolved.startsWith(moviesPath)) {
+			throw new Error('Invalid file path - outside movies directory');
+		}
+
+		// Check for suspicious characters that could be used for injection
+		const basename = path.basename(resolved);
+		if (basename.includes('..') || basename.includes(';') || basename.includes('|') || basename.includes('`') || basename.includes('$')) {
+			throw new Error('Invalid file name - contains suspicious characters');
+		}
+
+		return resolved;
 	}
 
-	private async streamFromFfmpeg(filePath: string, res: Response, range?: string) {
-		this.logger.log(`Starting ffmpeg conversion and streaming: ${filePath}`);
+	private async isDirectStreamCompatible(filePath: string): Promise<boolean> {
+		// Verify actual codecs are browser-compatible (works for any container format)
+		try {
+			const codecs = await this.probeCodecs(filePath);
+			return this.areCodecsBrowserCompatible(codecs);
+		} catch (err: any) {
+			this.logger.warn(`Failed to probe codecs for ${filePath}: ${err.message}, assuming incompatible`);
+			return false;
+		}
+	}
 
-		// Arguments ffmpeg pour streaming MP4
+	private async streamDirect(filePath: string, res: Response, range?: string, torrentHash?: string) {
+		try {
+			// Sanitize file path to prevent injection
+			const safePath = this.sanitizeFilePath(filePath);
+
+			const stat = await fs.promises.stat(safePath);
+			const fileSize = stat.size;
+			const contentType = this.getContentType(safePath);
+
+			// Get actual available bytes from torrent (for progressive download)
+			let availableBytes = fileSize;
+			if (torrentHash) {
+				// Wait for initial bytes to be available (retry with exponential backoff)
+				const minBytes = Math.min(1024 * 1024, fileSize * 0.02); // 1MB or 2% of file
+				availableBytes = await this.waitForInitialBytes(torrentHash, safePath, fileSize, minBytes, 30_000);
+
+				if (availableBytes === 0) {
+					this.logger.warn(`Torrent ${torrentHash} has no bytes available after 30s`);
+					res.status(503).json({ error: 'Torrent not ready yet, please retry in a few seconds' });
+					return;
+				}
+
+				this.logger.debug(`Torrent progress: ${availableBytes}/${fileSize} bytes (${((availableBytes / fileSize) * 100).toFixed(1)}%)`);
+			}
+
+			if (range) {
+				// Parse Range header: "bytes=start-end"
+				const parts = range.replace(/bytes=/, '').split('-');
+				const start = parseInt(parts[0], 10);
+				const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+
+				// Validate range values
+				if (isNaN(start) || isNaN(end)) {
+					this.logger.warn(`Invalid Range header: ${range}`);
+					res.status(416).json({ error: 'Invalid Range header' });
+					return;
+				}
+
+				if (start < 0 || end < 0 || start >= fileSize || end >= fileSize) {
+					this.logger.warn(`Range out of bounds: ${start}-${end} for file size ${fileSize}`);
+					res.status(416)
+						.setHeader('Content-Range', `bytes */${fileSize}`)
+						.json({ error: 'Range Not Satisfiable' });
+					return;
+				}
+
+				if (start > end) {
+					this.logger.warn(`Invalid range order: ${start} > ${end}`);
+					res.status(416).json({ error: 'Invalid range order' });
+					return;
+				}
+
+				// Limit range to available bytes (for torrents in progress)
+				const effectiveEnd = Math.min(end, availableBytes - 1);
+				if (start > effectiveEnd) {
+					this.logger.warn(`Requested range ${start}-${end} beyond available bytes ${availableBytes}`);
+					res.status(416)
+						.setHeader('Content-Range', `bytes */${fileSize}`)
+						.setHeader('X-Available-Bytes', String(availableBytes))
+						.json({ error: 'Range not yet downloaded' });
+					return;
+				}
+
+				const chunkSize = effectiveEnd - start + 1;
+
+				this.logger.debug(
+					`Range request: ${start}-${effectiveEnd}/${fileSize} (${chunkSize} bytes, available: ${availableBytes}) for ${safePath}`,
+				);
+
+				res.writeHead(206, {
+					'Content-Range': `bytes ${start}-${effectiveEnd}/${fileSize}`,
+					'Accept-Ranges': 'bytes',
+					'Content-Length': chunkSize,
+					'Content-Type': contentType,
+					'Cache-Control': 'no-cache',
+					'X-Available-Bytes': String(availableBytes),
+				});
+
+				const stream = fs.createReadStream(safePath, { start, end: effectiveEnd });
+				stream.pipe(res);
+
+				stream.on('error', (err) => {
+					this.logger.error(`Stream error for ${safePath}: ${err.message}`);
+					stream.destroy();
+					if (!res.headersSent) {
+						res.status(500).end();
+					}
+				});
+
+				// Clean up stream if client disconnects
+				res.on('close', () => {
+					stream.destroy();
+				});
+			} else {
+				// Full file streaming
+				this.logger.debug(`Full file streaming: ${fileSize} bytes for ${safePath}`);
+
+				res.writeHead(200, {
+					'Content-Length': fileSize,
+					'Content-Type': contentType,
+					'Accept-Ranges': 'bytes',
+					'Cache-Control': 'no-cache',
+					'X-Available-Bytes': String(availableBytes),
+				});
+
+				const stream = fs.createReadStream(safePath);
+				stream.pipe(res);
+
+				stream.on('error', (err) => {
+					this.logger.error(`Stream error for ${safePath}: ${err.message}`);
+					stream.destroy();
+					if (!res.headersSent) {
+						res.status(500).end();
+					}
+				});
+
+				// Clean up stream if client disconnects
+				res.on('close', () => {
+					stream.destroy();
+				});
+			}
+		} catch (err: any) {
+			this.logger.error(`Failed to stream ${filePath}: ${err?.message || err}`);
+			if (!res.headersSent) {
+				res.status(500).json({ error: 'Streaming failed' });
+			}
+		}
+	}
+
+	private async streamWithFfmpeg(filePath: string, res: Response, range?: string) {
+		// Check concurrent limit
+		if (this.activeFfmpegProcesses.size >= this.MAX_CONCURRENT_FFMPEG) {
+			this.logger.warn(
+				`FFmpeg concurrent limit reached (${this.activeFfmpegProcesses.size}/${this.MAX_CONCURRENT_FFMPEG})`,
+			);
+			res.status(503).json({ error: 'Server busy, too many active conversions. Please retry later.' });
+			return;
+		}
+
+		// Sanitize file path
+		try {
+			filePath = this.sanitizeFilePath(filePath);
+		} catch (err: any) {
+			this.logger.error(`Path sanitization failed: ${err.message}`);
+			res.status(400).json({ error: 'Invalid file path' });
+			return;
+		}
+
+		// Validate file with ffprobe before launching expensive transcoding
+		try {
+			await this.validateVideoFile(filePath);
+		} catch (err: any) {
+			this.logger.error(`File validation failed for ${filePath}: ${err.message}`);
+			res.status(400).json({ error: 'Invalid or corrupted video file' });
+			return;
+		}
+
+		this.logger.log(`Starting FFmpeg conversion: ${filePath}`);
+
+		const ext = path.extname(filePath).toLowerCase();
+		const sessionId = randomUUID();
+
+		// Start metrics tracking
+		this.metrics.startTranscode(sessionId, ext, 'unknown'); // movieId would need to be passed
+
 		const args = ['-i', filePath];
 
 		// Support des Range requests avec calcul précis via ffprobe
@@ -235,7 +335,7 @@ export class StreamingService {
 
 		args.push(
 			'-c:v', 'libx264',
-			'-preset', 'ultrafast',
+			'-preset', 'veryfast',
 			'-crf', '23',
 			'-c:a', 'aac',
 			'-b:a', '128k',
@@ -246,141 +346,77 @@ export class StreamingService {
 		);
 
 		const ffmpeg = spawn('ffmpeg', args);
-		// If client interrupts we need to know
-		let killedByClient = false;
+		let cleanedUp = false;
+		let killTimeout: NodeJS.Timeout | null = null;
 
-		// Headers pour streaming MP4
+		// Track this process
+		this.activeFfmpegProcesses.add(ffmpeg);
+
 		res.writeHead(200, {
 			'Content-Type': 'video/mp4',
-			'Accept-Ranges': 'none', // Pas de Range support pour le moment
+			// Note: Accept-Ranges intentionally omitted for FFmpeg transcoding
+			// because we cannot handle byte-range requests on the fly.
+			// This disables seeking until transcoding is complete.
 			'Transfer-Encoding': 'chunked',
+			'Cache-Control': 'no-cache',
 		});
 
-		// Pipe stdout de ffmpeg vers la réponse HTTP
 		ffmpeg.stdout.pipe(res);
 
-		// Logger les erreurs stderr
 		ffmpeg.stderr.on('data', (data) => {
 			const message = data.toString();
-			// Filtrer les messages de progression ffmpeg (trop verbeux)
+			// Filter verbose progress messages
 			if (!message.includes('frame=') && !message.includes('time=')) {
-				this.logger.debug(`ffmpeg: ${message}`);
+				this.logger.debug(`FFmpeg: ${message.trim()}`);
 			}
 		});
 
 		ffmpeg.on('error', (error) => {
-			this.logger.error(`ffmpeg process error: ${error.message}`);
+			this.logger.error(`FFmpeg process error: ${error.message}`);
+			this.activeFfmpegProcesses.delete(ffmpeg);
+			this.metrics.recordError(sessionId, `process_error: ${error.message}`);
 			if (!res.headersSent) {
-				res.status(409).send('Conversion impossible');
+				res.status(500).json({ error: 'Conversion failed' });
 			}
 		});
 
 		ffmpeg.on('close', (code) => {
-			// client disconnected is fine
-			if (killedByClient) {
-				this.logger.debug(`ffmpeg process terminated after client disconnect file=${filePath} code=${code}`);
+			this.activeFfmpegProcesses.delete(ffmpeg);
+			if (killTimeout) {
+				clearTimeout(killTimeout);
+				killTimeout = null;
+			}
+			if (cleanedUp) {
+				this.logger.debug(`FFmpeg terminated after cleanup (code=${code})`);
 				return;
 			}
-			if (code !== 0) {
-				this.logger.error(`ffmpeg exited with code ${code}`);
+			if (code !== 0 && code !== null) {
+				this.logger.error(`FFmpeg exited with code ${code} for ${filePath}`);
+				this.metrics.recordError(sessionId, `exit_code_${code}`);
 			} else {
-				this.logger.log(`ffmpeg conversion completed: ${filePath}`);
+				this.logger.log(`FFmpeg conversion completed for ${filePath}`);
+				this.metrics.endTranscode(sessionId);
 			}
 		});
 
-		// Si le client ferme la connexion, tuer ffmpeg
+		// Graceful cleanup on client disconnect
 		res.on('close', () => {
-			this.logger.debug('Client closed connection, killing ffmpeg');
-			killedByClient = true;
-			ffmpeg.kill('SIGKILL');
+			if (cleanedUp) return;
+			cleanedUp = true;
+			this.logger.debug('Client disconnected, stopping FFmpeg');
+
+			// Try SIGTERM first for graceful shutdown
+			ffmpeg.kill('SIGTERM');
+
+			// Force kill after 2 seconds if still running
+			killTimeout = setTimeout(() => {
+				if (ffmpeg.exitCode === null) {
+					this.logger.debug('FFmpeg did not stop gracefully, sending SIGKILL');
+					ffmpeg.kill('SIGKILL');
+				}
+				killTimeout = null;
+			}, 2000);
 		});
-	}
-
-	private async ensureHlsSession(key: string, filePath: string): Promise<HlsSession> {
-		const existing = this.hlsSessions.get(key);
-		if (existing) {
-			existing.lastAccess = Date.now();
-			return existing;
-		}
-
-		const root = path.join(process.cwd(), 'tmp', 'hls');
-		const dir = path.join(root, key);
-		await fs.promises.rm(dir, { recursive: true, force: true });
-		await fs.promises.mkdir(dir, { recursive: true });
-		const manifestPath = path.join(dir, 'index.m3u8');
-
-		const args = [
-			'-i', filePath,
-			'-preset', 'ultrafast',
-			'-c:v', 'libx264',
-			'-c:a', 'aac',
-			'-b:a', '128k',
-			'-hls_time', '4',
-			'-hls_list_size', '0',
-			'-hls_playlist_type', 'event',
-			'-hls_flags', 'independent_segments',
-			'-hls_base_url', 'stream/',
-			'-hls_segment_filename', path.join(dir, 'segment_%05d.ts'),
-			manifestPath,
-		];
-
-		this.logger.log(`Starting HLS pipeline key=${key} input=${filePath}`);
-		const ffmpeg = spawn('ffmpeg', args);
-
-		ffmpeg.stderr.on('data', (data) => {
-			const message = data.toString();
-			if (!message.includes('frame=') && !message.includes('time=')) {
-			}
-		});
-
-		ffmpeg.on('close', (code) => {
-			this.hlsSessions.delete(key);
-			fs.promises.rm(dir, { recursive: true, force: true }).catch(() => { });
-		});
-
-		const session: HlsSession = {
-			key,
-			filePath,
-			dir,
-			manifestPath,
-			ffmpeg,
-			lastAccess: Date.now(),
-		};
-
-		this.hlsSessions.set(key, session);
-		return session;
-	}
-
-	private async cleanupStaleHlsSessions() {
-		const now = Date.now();
-		for (const [key, session] of this.hlsSessions.entries()) {
-			if (now - session.lastAccess < HLS_SESSION_TTL_MS) continue;
-			this.logger.debug(`Cleaning stale HLS session key=${key}`);
-			try {
-				session.ffmpeg.kill('SIGKILL');
-			} catch {
-				// ignore
-			}
-			this.hlsSessions.delete(key);
-			try {
-				await fs.promises.rm(session.dir, { recursive: true, force: true });
-			} catch {
-				// ignore cleanup errors
-			}
-		}
-	}
-
-	private async waitForFile(target: string, timeoutMs = 20_000) {
-		const start = Date.now();
-		while (Date.now() - start < timeoutMs) {
-			try {
-				await fs.promises.access(target, fs.constants.R_OK);
-				return;
-			} catch {
-				await new Promise((r) => setTimeout(r, 150));
-			}
-		}
-		throw new Error(`File not ready within ${timeoutMs}ms: ${target}`);
 	}
 
 	private getContentType(filePath: string) {
@@ -398,12 +434,151 @@ export class StreamingService {
 			'.mpeg': 'video/mpeg',
 			'.3gp': 'video/3gpp',
 		};
-		return types[ext] || 'video/mp4'; // Fallback à video/mp4
+		return types[ext] || 'application/octet-stream';
+	}
+
+	private async probeCodecs(filePath: string): Promise<{ video?: string; audio?: string }> {
+		return new Promise((resolve, reject) => {
+			const ffprobe = spawn('ffprobe', [
+				'-v', 'error',
+				'-show_entries', 'stream=codec_name,codec_type',
+				'-of', 'json',
+				filePath
+			]);
+
+			let output = '';
+			let timedOut = false;
+
+			const timeout = setTimeout(() => {
+				timedOut = true;
+				ffprobe.kill('SIGKILL');
+				reject(new Error('ffprobe codec probe timeout'));
+			}, 5_000);
+
+			ffprobe.stdout.on('data', (data) => {
+				output += data.toString();
+			});
+
+			ffprobe.on('close', (code) => {
+				clearTimeout(timeout);
+				if (timedOut) return;
+
+				if (code !== 0) {
+					return reject(new Error(`ffprobe exited with code ${code}`));
+				}
+
+				try {
+					const data = JSON.parse(output);
+					const streams = data.streams || [];
+					const result: { video?: string; audio?: string } = {};
+
+					// Find first video and audio codec
+					for (const stream of streams) {
+						if (stream.codec_type === 'video' && stream.codec_name && !result.video) {
+							result.video = stream.codec_name;
+						}
+						if (stream.codec_type === 'audio' && stream.codec_name && !result.audio) {
+							result.audio = stream.codec_name;
+						}
+					}
+
+					resolve(result);
+				} catch (err) {
+					reject(new Error('Failed to parse ffprobe codec output'));
+				}
+			});
+
+			ffprobe.on('error', (err) => {
+				clearTimeout(timeout);
+				if (!timedOut) reject(err);
+			});
+		});
+	}
+
+	private areCodecsBrowserCompatible(codecs: { video?: string; audio?: string }): boolean {
+		// Browser-compatible video codecs
+		const compatibleVideo = [
+			'h264',      // H.264/AVC - widely supported
+			'vp8',       // VP8 - WebM
+			'vp9',       // VP9 - WebM
+			'av1',       // AV1 - modern browsers
+		];
+
+		// Browser-compatible audio codecs
+		const compatibleAudio = [
+			'aac',       // AAC - widely supported
+			'mp3',       // MP3
+			'opus',      // Opus - WebM
+			'vorbis',    // Vorbis - WebM
+		];
+
+		// Check video codec
+		if (codecs.video && !compatibleVideo.includes(codecs.video.toLowerCase())) {
+			this.logger.debug(`Incompatible video codec: ${codecs.video}`);
+			return false;
+		}
+
+		// Check audio codec (optional, some videos have no audio)
+		if (codecs.audio && !compatibleAudio.includes(codecs.audio.toLowerCase())) {
+			this.logger.debug(`Incompatible audio codec: ${codecs.audio}`);
+			return false;
+		}
+
+		this.logger.debug(`Compatible codecs detected: video=${codecs.video || 'none'} audio=${codecs.audio || 'none'}`);
+		return true;
+	}
+
+	private async validateVideoFile(filePath: string): Promise<void> {
+		return new Promise((resolve, reject) => {
+			const ffprobe = spawn('ffprobe', [
+				'-v', 'error',
+				'-select_streams', 'v:0',
+				'-show_entries', 'stream=codec_type',
+				'-of', 'json',
+				filePath
+			]);
+
+			let output = '';
+			let timedOut = false;
+
+			const timeout = setTimeout(() => {
+				timedOut = true;
+				ffprobe.kill('SIGKILL');
+				reject(new Error('ffprobe validation timeout'));
+			}, 5_000);
+
+			ffprobe.stdout.on('data', (data) => {
+				output += data.toString();
+			});
+
+			ffprobe.on('close', (code) => {
+				clearTimeout(timeout);
+				if (timedOut) return;
+
+				if (code !== 0) {
+					return reject(new Error(`Invalid or corrupted video file (exit code ${code})`));
+				}
+
+				try {
+					const data = JSON.parse(output);
+					if (!data.streams || data.streams.length === 0) {
+						return reject(new Error('No video stream found'));
+					}
+					resolve();
+				} catch (err) {
+					reject(new Error('Failed to parse ffprobe output'));
+				}
+			});
+
+			ffprobe.on('error', (err) => {
+				clearTimeout(timeout);
+				if (!timedOut) reject(err);
+			});
+		});
 	}
 
 	private async calculateSeekPosition(filePath: string, startByte: number): Promise<number> {
 		return new Promise((resolve, reject) => {
-			// Utiliser ffprobe pour obtenir la durée et la taille
 			const ffprobe = spawn('ffprobe', [
 				'-v', 'error',
 				'-show_entries', 'format=duration,size',
@@ -412,11 +587,23 @@ export class StreamingService {
 			]);
 
 			let output = '';
+			let timedOut = false;
+
+			// Timeout after 10 seconds
+			const timeout = setTimeout(() => {
+				timedOut = true;
+				ffprobe.kill('SIGKILL');
+				reject(new Error('ffprobe timeout after 10 seconds'));
+			}, 10_000);
+
 			ffprobe.stdout.on('data', (data) => {
 				output += data.toString();
 			});
 
 			ffprobe.on('close', (code) => {
+				clearTimeout(timeout);
+				if (timedOut) return;
+
 				if (code !== 0) {
 					return reject(new Error(`ffprobe exited with code ${code}`));
 				}
@@ -427,7 +614,6 @@ export class StreamingService {
 					const fileSize = parseInt(data.format?.size || 0, 10);
 
 					if (duration > 0 && fileSize > 0) {
-						// Calculer la position: (startByte / fileSize) * duration
 						const seekSeconds = (startByte / fileSize) * duration;
 						resolve(seekSeconds);
 					} else {
@@ -439,11 +625,11 @@ export class StreamingService {
 			});
 
 			ffprobe.on('error', (err) => {
-				reject(err);
+				clearTimeout(timeout);
+				if (!timedOut) reject(err);
 			});
 		});
 	}
-
 
 	// This way we can check path later for the sake of updating the time to delete
 	private async rememberStoragePath(movie: Movie, filePath: string) {
@@ -457,6 +643,39 @@ export class StreamingService {
 		await this.movieRepository.update({ id: movie.id }, { storagePath: filePath });
 	}
 
+	private async waitForInitialBytes(
+		torrentHash: string,
+		filePath: string,
+		fileSize: number,
+		minBytes: number,
+		maxWaitMs: number
+	): Promise<number> {
+		const startTime = Date.now();
+		let delay = 1000; // Start with 1000ms
+
+		while (Date.now() - startTime < maxWaitMs) {
+			const availableBytes = await this.torrentService.getAvailableBytes(torrentHash, filePath);
+
+			// File fully downloaded or has minimum bytes
+			if (availableBytes >= fileSize || availableBytes >= minBytes) {
+				return availableBytes;
+			}
+
+			// Log progress every few attempts
+			if (delay >= 2000) {
+				this.logger.debug(
+					`Waiting for torrent bytes: ${availableBytes}/${fileSize} (need ${minBytes} minimum)`
+				);
+			}
+
+			// Wait with exponential backoff
+			await new Promise(resolve => setTimeout(resolve, delay));
+			delay = Math.min(delay * 1.5, 5000); // Max 5s between attempts
+		}
+
+		// Final check after timeout
+		return await this.torrentService.getAvailableBytes(torrentHash, filePath);
+	}
 
 	// Called by the movie service for error handling
 	// streaming is convenient beacuse of its pairing with both torrent and movie service

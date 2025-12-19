@@ -5,8 +5,9 @@ import { Movie } from './entities/movie.entity';
 import { QueryMoviesDto } from './dto/query-movies.dto';
 import type { Paginated } from '@hypertube/shared/types';
 import { UserMovieStatus } from '../user-status/entities/user-movie-status.entity';
-import { Response } from 'express';
+import { Request, Response } from 'express';
 import { StreamingService } from '../streaming/streaming.service';
+import { StreamingMetricsService } from '../streaming/streaming-metrics.service';
 import { SubtitlesService } from '../subtitles/subtitles.service';
 import { TorrentSessionService } from '../torrent/torrent-session.service';
 import { MoviesCatalogService } from './movies-catalog.service';
@@ -21,6 +22,7 @@ export class MoviesService {
 		private catalog: MoviesCatalogService,
 		private torrentDiscovery: MovieTorrentsService,
 		private streamSvc: StreamingService,
+		private streamMetrics: StreamingMetricsService,
 		private subs: SubtitlesService,
 		private torrentActivity: TorrentSessionService,
 	) { }
@@ -151,6 +153,7 @@ export class MoviesService {
 
 	async stream(
 		id: string,
+		req: Request,
 		res: Response,
 		range?: string,
 		torrentIndex?: number,
@@ -202,6 +205,7 @@ export class MoviesService {
 
 		return this.streamSvc.stream(
 			movie,
+			req,
 			res,
 			range,
 			activeHash || undefined,
@@ -209,58 +213,7 @@ export class MoviesService {
 		);
 	}
 
-	async streamHls(
-		id: string,
-		res: Response,
-		lang?: string,
-		torrentIndex?: number,
-		userId?: string,
-		authToken?: string,
-	) {
-		const movie = await this.findOne(id, userId, lang);
 
-		const activeHash = await this.ensureActiveHashForPlayback(
-			movie,
-			userId,
-			typeof torrentIndex === 'number' ? torrentIndex : undefined,
-			'streamHls',
-		);
-
-		return this.streamSvc.streamHlsManifest(
-			movie,
-			res,
-			lang,
-			activeHash || undefined,
-			typeof torrentIndex === 'number' ? torrentIndex : undefined,
-			authToken,
-		);
-	}
-
-	async streamHlsSegment(
-		id: string,
-		segment: string,
-		res: Response,
-		lang?: string,
-		torrentIndex?: number,
-		userId?: string,
-	) {
-		const movie = await this.findOne(id, userId, lang);
-
-		const activeHash = await this.ensureActiveHashForPlayback(
-			movie,
-			userId,
-			typeof torrentIndex === 'number' ? torrentIndex : undefined,
-			'streamHlsSegment',
-		);
-
-		return this.streamSvc.streamHlsSegment(
-			movie,
-			segment,
-			res,
-			lang,
-			activeHash || undefined,
-		);
-	}
 
 	private async attachStatuses(m: Movie[], uid?: string) {
 		if (!uid) return;
@@ -280,7 +233,7 @@ export class MoviesService {
 		movie: Movie,
 		userId: string | undefined,
 		torrentIndex: number | undefined,
-		context: 'stream' | 'streamHls' | 'streamHlsSegment',
+		context: 'stream',
 	): Promise<string | null> {
 		let activeHash: string | null = null;
 
@@ -303,5 +256,9 @@ export class MoviesService {
 		}
 
 		return activeHash;
+	}
+
+	async getStreamingMetrics() {
+		return this.streamMetrics.getMetrics();
 	}
 }

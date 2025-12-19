@@ -5,7 +5,7 @@
         ref="videoEl"
         :src="streamUrl"
         controls
-        preload="metadata"
+        preload="auto"
         class="w-100 h-100"
         @ended="markWatched"
         @timeupdate="onProgress"
@@ -79,7 +79,6 @@ import { useI18n } from 'vue-i18n';
 import type { MovieDetail, UserMovieStatus, SubtitleTrack } from '@hypertube/shared/types';
 import { i18n } from '../i18n';
 import { useApi } from '../composables/useApi';
-import Hls from 'hls.js';
 
 const props = defineProps<{
   movieId: string;
@@ -92,13 +91,18 @@ const emit = defineEmits<{
 }>();
 
 const streamUrl = ref<string | null>(null);
-const hlsInstance = ref<Hls | null>(null);
 const selectedTorrentIndex = ref<number | null>(null);
 const selectedSubtitleLang = ref<string | null>(null);
 const selectedSubtitleId = ref<string | null>(null);
 const videoEl = ref<HTMLVideoElement | null>(null);
 const lastProgressUpdate = ref(0);
 const subtitleTracks = ref<SubtitleTrack[]>([]);
+const availableBytes = ref<number>(0);
+const totalBytes = ref<number>(0);
+const availableDuration = ref<number>(0);
+let progressPollInterval: number | null = null;
+let streamRetryCount = 0;
+let streamRetryTimeout: number | null = null;
 
 const activeTorrentHash = ref<string | null>(null);
 const streamError = ref<string | null>(null);
@@ -183,8 +187,6 @@ const torrentOptions = computed(() => {
 
 const selectBestTorrentIndex = (torrents: MovieDetail['torrents'] | undefined | null) => {
   if (!torrents || torrents.length === 0) return null;
-  let bestIndex = 0;
-  let bestSeeds = -1;
 
   // Prefer non–Internet Archive torrents (typically
   // torrent-search-api / YTS, etc.) for TMDb-backed movies, since
@@ -193,12 +195,41 @@ const selectBestTorrentIndex = (torrents: MovieDetail['torrents'] | undefined | 
   const preferred = torrents.filter((t) => t.source !== 'internet-archive');
   const candidates = preferred.length ? preferred : torrents;
 
+  let bestIndex = 0;
+  let bestScore = -Infinity;
+
   candidates.forEach((t) => {
     const idx = torrents.indexOf(t);
     if (idx === -1) return;
+    
     const seeds = typeof t.seeds === 'number' ? t.seeds : 0;
-    if (seeds > bestSeeds) {
-      bestSeeds = seeds;
+    const peers = typeof t.peers === 'number' ? t.peers : 0;
+    
+    // Require minimum health
+    if (seeds + peers < 1) return;
+    
+    // Quality preference: 1080p > 720p > 2160p > 480p > others
+    const quality = t.quality || '';
+    let qualityScore = 0;
+    if (quality.includes('1080')) qualityScore = 50;
+    else if (quality.includes('720')) qualityScore = 40;
+    else if (quality.includes('2160') || quality.includes('4K')) qualityScore = 30;
+    else if (quality.includes('480')) qualityScore = 20;
+    
+    // Health score: prioritize seeders but consider peer ratio
+    const seederRatio = peers > 0 ? seeds / peers : seeds;
+    const healthScore = Math.min(seeds, 50) + Math.min(seederRatio * 5, 10);
+    
+    // Size penalty: penalize very large files (>10GB)
+    const sizeBytes = typeof t.sizeBytes === 'number' ? t.sizeBytes : 0;
+    const sizeGB = sizeBytes / (1024 * 1024 * 1024);
+    const sizePenalty = sizeGB > 10 ? Math.max(0, 20 - (sizeGB - 10) * 2) : 20;
+    
+    // Composite score
+    const score = qualityScore + healthScore + sizePenalty;
+    
+    if (score > bestScore) {
+      bestScore = score;
       bestIndex = idx;
     }
   });
@@ -212,7 +243,7 @@ const buildStreamUrl = () => {
   if (selectedTorrentIndex.value != null) {
     params.set('torrentIndex', String(selectedTorrentIndex.value));
   }
-  return `${streamBase.value}.m3u8?${params.toString()}`;
+  return `${streamBase.value}?${params.toString()}`;
 };
 
 const startTorrentActivity = async () => {
@@ -252,18 +283,9 @@ const stopTorrentActivity = async () => {
 const stopVideoPlayback = () => {
   const el = videoEl.value;
   if (!el) return;
+  
   try {
     el.pause();
-  } catch {
-    // ignore cleanup errors
-  }
-
-  if (hlsInstance.value) {
-    hlsInstance.value.destroy();
-    hlsInstance.value = null;
-  }
-
-  try {
     el.removeAttribute('src');
     el.load();
   } catch {
@@ -282,17 +304,37 @@ const markWatched = async () => {
   applyStatusUpdate(status);
 };
 
+let progressUpdateController: AbortController | null = null;
+
 const onProgress = async (event: Event) => {
   const el = event.target as HTMLVideoElement;
   if (!el?.currentTime) return;
   if (el.currentTime - lastProgressUpdate.value < 15 && !el.ended) return;
   lastProgressUpdate.value = el.currentTime;
-  const status = await request<UserMovieStatus>('patch', `/movies/${props.movieId}/status`, {
-    data: {
-      progressSeconds: Math.round(el.currentTime),
-    },
-  });
-  applyStatusUpdate(status);
+  
+  // Cancel previous request if still pending
+  if (progressUpdateController) {
+    progressUpdateController.abort();
+  }
+  progressUpdateController = new AbortController();
+  
+  try {
+    const status = await request<UserMovieStatus>('patch', `/movies/${props.movieId}/status`, {
+      data: {
+        progressSeconds: Math.round(el.currentTime),
+      },
+      // TODO: Add AbortSignal support to request utility
+    });
+    applyStatusUpdate(status);
+    progressUpdateController = null;
+  } catch (err: any) {
+    if (err.name === 'AbortError') {
+      // Request was cancelled, ignore
+      return;
+    }
+    // Re-throw non-abort errors
+    throw err;
+  }
 };
 
 const computeInitialResumeSeconds = (): number => {
@@ -339,7 +381,7 @@ const waitForStreamReady = async (): Promise<boolean> => {
   if (!authToken.value) return false;
   if (selectedTorrentIndex.value == null) return false;
 
-  const maxAttempts = 15;
+  const maxAttempts = 12;
   const paramsBase = {
     torrentIndex: selectedTorrentIndex.value,
     lang: i18n.global.locale.value,
@@ -358,7 +400,10 @@ const waitForStreamReady = async (): Promise<boolean> => {
     } catch {
       // Treat transient probe failures as "not ready" and retry.
     }
-    await delay(2000);
+    
+    // Exponential backoff: 500ms, 1s, 2s, 4s, 8s, 8s, ...
+    const delayMs = Math.min(500 * Math.pow(2, attempt), 8000);
+    await delay(delayMs);
   }
 
   return false;
@@ -368,11 +413,25 @@ const applySelectedSubtitle = () => {
   const el = videoEl.value;
   if (!el) return;
   ensureDefaultSubtitleSelected();
-  const target = selectedSubtitleLang.value?.toLowerCase();
-  for (let i = 0; i < el.textTracks.length; i++) {
-    const track = el.textTracks[i];
-    const code = (track.language || '').toLowerCase();
-    track.mode = target && code === target ? 'showing' : 'disabled';
+  
+  const applyTracks = () => {
+    const target = selectedSubtitleLang.value?.toLowerCase();
+    for (let i = 0; i < el.textTracks.length; i++) {
+      const track = el.textTracks[i];
+      const code = (track.language || '').toLowerCase();
+      track.mode = target && code === target ? 'showing' : 'disabled';
+    }
+  };
+  
+  // Apply immediately if tracks are ready, otherwise wait for loadeddata
+  if (el.readyState >= 2) {
+    applyTracks();
+  } else {
+    const handleLoaded = () => {
+      el.removeEventListener('loadeddata', handleLoaded);
+      applyTracks();
+    };
+    el.addEventListener('loadeddata', handleLoaded);
   }
 };
 
@@ -382,7 +441,7 @@ const onVideoReady = () => {
   applySelectedSubtitle();
 };
 
-const applyFixedDuration = (el: HTMLVideoElement, duration: number, hls?: Hls | null) => {
+const applyFixedDuration = (el: HTMLVideoElement, duration: number) => {
   if (!duration || !Number.isFinite(duration) || duration <= 0) return;
 
   const setDuration = () => {
@@ -398,10 +457,6 @@ const applyFixedDuration = (el: HTMLVideoElement, duration: number, hls?: Hls | 
     }
   };
 
-  if (hls) {
-    hls.on(Hls.Events.MANIFEST_PARSED, setDuration);
-    hls.on(Hls.Events.LEVEL_LOADED, setDuration);
-  }
   el.addEventListener('loadedmetadata', setDuration);
   el.addEventListener('durationchange', setDuration);
   setTimeout(setDuration, 500);
@@ -411,51 +466,108 @@ const attachStream = () => {
   const el = videoEl.value;
   if (!el || !streamUrl.value) return;
 
-  const src = streamUrl.value;
-
-  const canPlayNative = el.canPlayType('application/vnd.apple.mpegurl');
-
-  if (canPlayNative && !Hls.isSupported()) {
-    if (hlsInstance.value) {
-      hlsInstance.value.destroy();
-      hlsInstance.value = null;
-    }
-    el.src = src;
-    el.load();
-    const duration = movieDurationSeconds.value;
-    if (duration) {
-      applyFixedDuration(el, duration, null);
-    }
-    return;
+  // Reset retry counter on new stream
+  streamRetryCount = 0;
+  if (streamRetryTimeout) {
+    clearTimeout(streamRetryTimeout);
+    streamRetryTimeout = null;
   }
 
-  if (Hls.isSupported()) {
-    if (hlsInstance.value) {
-      hlsInstance.value.destroy();
-    }
-    const hls = new Hls({
-      enableWorker: true,
-      lowLatencyMode: false,
+  // Simple direct streaming - let the browser handle everything
+  el.src = streamUrl.value;
+  el.load();
+  
+  // Fetch available bytes from headers
+  fetch(streamUrl.value, { method: 'HEAD' })
+    .then(response => {
+      const availableBytesHeader = response.headers.get('X-Available-Bytes');
+      const contentLengthHeader = response.headers.get('Content-Length');
+      
+      if (availableBytesHeader) {
+        availableBytes.value = parseInt(availableBytesHeader, 10);
+      }
+      if (contentLengthHeader) {
+        totalBytes.value = parseInt(contentLengthHeader, 10);
+      }
+      
+      updateAvailableDuration();
+      startProgressPolling();
+    })
+    .catch(() => {
+      // Ignore HEAD request errors
     });
-    hls.loadSource(src);
-    hls.attachMedia(el);
-    const duration = movieDurationSeconds.value;
-    if (duration) {
-      applyFixedDuration(el, duration, hls);
+  
+  const duration = movieDurationSeconds.value;
+  if (duration) {
+    applyFixedDuration(el, duration);
+  }
+  
+  // Intercept seeking to prevent seeking beyond downloaded content
+  el.addEventListener('seeking', handleSeeking);
+};
+
+const updateAvailableDuration = () => {
+  const el = videoEl.value;
+  if (!el || !totalBytes.value || totalBytes.value === 0) return;
+  
+  const totalDuration = movieDurationSeconds.value || el.duration;
+  if (!totalDuration || !isFinite(totalDuration)) return;
+  
+  // Calculate available duration based on byte ratio
+  const ratio = availableBytes.value / totalBytes.value;
+  availableDuration.value = totalDuration * ratio;
+};
+
+const handleSeeking = (event: Event) => {
+  const el = event.target as HTMLVideoElement;
+  if (!el) return;
+  
+  // If user tries to seek beyond available content, clamp to available
+  if (availableDuration.value > 0 && el.currentTime > availableDuration.value) {
+    console.warn(`[MoviePlayer] Seeking to ${el.currentTime}s clamped to available ${availableDuration.value.toFixed(1)}s`);
+    el.currentTime = Math.max(0, availableDuration.value - 5); // 5s buffer
+  }
+};
+
+const startProgressPolling = () => {
+  // Clear any existing interval
+  if (progressPollInterval) {
+    clearInterval(progressPollInterval);
+  }
+  
+  // Poll every 3 seconds to update available bytes
+  progressPollInterval = window.setInterval(() => {
+    if (!streamUrl.value) {
+      if (progressPollInterval) {
+        clearInterval(progressPollInterval);
+        progressPollInterval = null;
+      }
+      return;
     }
     
-    hls.on(Hls.Events.ERROR, (_, data) => {
-      if (data?.fatal) {
-        streamError.value = t('movie.streamFailed');
-        emit('streamError', streamError.value);
-      }
-    });
-    hlsInstance.value = hls;
-    return;
-  }
-
-  streamError.value = t('movie.streamFailed');
-  emit('streamError', streamError.value);
+    fetch(streamUrl.value, { method: 'HEAD' })
+      .then(response => {
+        const availableBytesHeader = response.headers.get('X-Available-Bytes');
+        if (availableBytesHeader) {
+          const newAvailable = parseInt(availableBytesHeader, 10);
+          if (newAvailable > availableBytes.value) {
+            availableBytes.value = newAvailable;
+            updateAvailableDuration();
+            
+            // If download is complete, stop polling
+            if (totalBytes.value > 0 && availableBytes.value >= totalBytes.value) {
+              if (progressPollInterval) {
+                clearInterval(progressPollInterval);
+                progressPollInterval = null;
+              }
+            }
+          }
+        }
+      })
+      .catch(() => {
+        // Ignore polling errors
+      });
+  }, 3000);
 };
 
 const onVideoError = (event: Event) => {
@@ -471,8 +583,40 @@ const onVideoError = (event: Event) => {
     return;
   }
 
-  // For other errors, update the UI but avoid noisy console output
-  // that would count as a client‑side error during evaluation.
+  // DEBUG: Log error details
+  console.error('[MoviePlayer] Video error:', {
+    code,
+    message: error?.message,
+    src,
+    networkState: el?.networkState,
+    readyState: el?.readyState,
+  });
+
+  // Retry on network errors (code 3 = MEDIA_ERR_DECODE, code 4 = MEDIA_ERR_SRC_NOT_SUPPORTED)
+  // This can happen when torrent hasn't downloaded enough bytes yet
+  if ((code === 3 || code === 4) && streamRetryCount < 20) {
+    streamRetryCount++;
+
+	console.warn(`[MoviePlayer] Retrying stream in 5.0s (attempt ${streamRetryCount}/20)...`);
+    if (streamRetryTimeout) {
+      clearTimeout(streamRetryTimeout);
+    }
+    
+    streamRetryTimeout = window.setTimeout(() => {
+      console.log(`[MoviePlayer] Retrying stream attempt ${streamRetryCount}...`);
+      if (el) {
+        el.load(); // Reload the video
+      }
+      streamRetryTimeout = null;
+    }, 5000);
+    
+    return;
+  }
+
+  // For other errors or max retries exceeded, update the UI
+  if (streamRetryCount >= 5) {
+    console.error('[MoviePlayer] Max retries exceeded');
+  }
   streamError.value = t('movie.streamFailed');
   emit('streamError', streamError.value);
 };
@@ -480,6 +624,7 @@ const onVideoError = (event: Event) => {
 const startStreamingForSelectedTorrent = async () => {
   stopVideoPlayback();
   streamUrl.value = null;
+  hasAppliedResume.value = false; // Reset resume state for new stream
 
   try {
     await stopTorrentActivity();
@@ -561,6 +706,10 @@ watch(selectedSubtitleId, () => {
 watch(
   () => props.movie.torrents,
   (torrents) => {
+    // Reset state when movie changes
+    hasAppliedResume.value = false;
+    hasInitializedTorrent.value = false;
+    
     if (torrents && torrents.length > 0) {
       noTorrentSources.value = false;
       const best = selectBestTorrentIndex(torrents);
@@ -629,12 +778,18 @@ onMounted(() => {
   refreshSubtitlesOnce().catch(() => {});
   const beforeUnload = () => {
     stopVideoPlayback();
+    // Clear progress polling
+    if (progressPollInterval) {
+      clearInterval(progressPollInterval);
+      progressPollInterval = null;
+    }
     // Proactively detach the media source so that the browser does not
     // keep a streaming request alive during navigation/reload.
     streamUrl.value = null;
     const el = videoEl.value;
     if (el) {
       try {
+        el.removeEventListener('seeking', handleSeeking);
         el.removeAttribute('src');
         el.load();
       } catch {
@@ -646,6 +801,14 @@ onMounted(() => {
   window.addEventListener('beforeunload', beforeUnload);
   onUnmounted(() => {
     stopVideoPlayback();
+    if (progressPollInterval) {
+      clearInterval(progressPollInterval);
+      progressPollInterval = null;
+    }
+    if (streamRetryTimeout) {
+      clearTimeout(streamRetryTimeout);
+      streamRetryTimeout = null;
+    }
     window.removeEventListener('beforeunload', beforeUnload);
     stopTorrentActivity().catch(() => {});
   });

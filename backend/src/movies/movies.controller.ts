@@ -1,9 +1,9 @@
-import { Controller, Get, Param, Query, UseGuards, Res, Headers, Post, Delete, Body } from '@nestjs/common';
+import { Controller, Get, Param, Query, UseGuards, Res, Req, Headers, Post, Delete, Body } from '@nestjs/common';
 import { MoviesService } from './movies.service';
 import { QueryMoviesDto } from './dto/query-movies.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from '../common/guards/optional-jwt-auth.guard';
-import { Response } from 'express';
+import { Request, Response } from 'express';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { User } from '../users/entities/user.entity';
 
@@ -28,28 +28,7 @@ export class MoviesController {
 		return this.moviesService.findOne(id, user?.id, preferredLang);
 	}
 
-	@UseGuards(JwtAuthGuard)
-	@Get(':id/stream.m3u8')
-	streamHls(
-		@Param('id') id: string,
-		@Res() res: Response,
-		@Query('torrentIndex') torrentIndex?: string,
-		@Query('token') token?: string,
-		@CurrentUser() user?: User,
-	) {
-		const index =
-			typeof torrentIndex === 'string' && torrentIndex !== ''
-				? Number.parseInt(torrentIndex, 10)
-				: undefined;
 
-		return this.moviesService.streamHls(
-			id,
-			res,
-			index,
-			user?.id,
-			token,
-		);
-	}
 
 	@UseGuards(JwtAuthGuard)
 	@Get(':id/stream/check')
@@ -67,34 +46,13 @@ export class MoviesController {
 		return this.moviesService.streamCheck(id, user?.id, lang || user?.preferredLanguage, index);
 	}
 
-	@UseGuards(JwtAuthGuard)
-	@Get(':id/stream/:segment')
-	streamHlsSegment(
-		@Param('id') id: string,
-		@Param('segment') segment: string,
-		@Res() res: Response,
-		@Query('torrentIndex') torrentIndex?: string,
-		@CurrentUser() user?: User,
-	) {
-		const index =
-			typeof torrentIndex === 'string' && torrentIndex !== ''
-				? Number.parseInt(torrentIndex, 10)
-				: undefined;
 
-		return this.moviesService.streamHlsSegment(
-			id,
-			segment,
-			res,
-			user?.preferredLanguage,
-			index,
-			user?.id,
-		);
-	}
 
 	@UseGuards(JwtAuthGuard)
 	@Get(':id/stream')
 	stream(
 		@Param('id') id: string,
+		@Req() req: Request,
 		@Res() res: Response,
 		@Headers('range') range?: string,
 		@Query('torrentIndex') torrentIndex?: string,
@@ -106,6 +64,7 @@ export class MoviesController {
 				: undefined;
 		return this.moviesService.stream(
 			id,
+			req,
 			res,
 			range,
 			index,
@@ -120,6 +79,12 @@ export class MoviesController {
 		@Query('lang') lang: string,
 	) {
 		return this.moviesService.listSubtitles(id, lang);
+	}
+
+	@UseGuards(JwtAuthGuard)
+	@Get('streaming/metrics')
+	async getStreamingMetrics() {
+		return this.moviesService.getStreamingMetrics();
 	}
 
 	@UseGuards(JwtAuthGuard)
