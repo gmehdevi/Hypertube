@@ -42,14 +42,17 @@ export async function probePlayableFile(
 			downloadedBytes >= target.size * 0.95;
 
 		let exists = false;
+		let sizeOnDisk = 0;
 		try {
-			await fs.promises.access(filePath, fs.constants.R_OK);
-			exists = true;
+			const stat = await fs.promises.stat(filePath);
+			exists = stat.isFile();
+			sizeOnDisk = stat.size;
 		} catch {
 			exists = false;
 		}
 
-		const ready = exists && (downloadedBytes >= minSizeBytes || fullyDownloaded);
+		const meetsSize = sizeOnDisk >= minSizeBytes;
+		const ready = exists && (downloadedBytes >= minSizeBytes || fullyDownloaded || meetsSize);
 		return ready ? { ready: true, path: filePath } : { ready: false };
 	} catch (err: any) {
 		return { ready: false };
@@ -80,13 +83,15 @@ export async function waitForPlayableFile(
 						: 0;
 				const downloadedBytes = Math.floor(progress * target.size);
 				let exists = false;
+				let sizeOnDisk = 0;
 				try {
-					await fs.promises.access(filePath, fs.constants.R_OK);
-					exists = true;
+					const stat = await fs.promises.stat(filePath);
+					exists = stat.isFile();
+					sizeOnDisk = stat.size;
 				} catch {
 					exists = false;
 				}
-				const ok = exists && downloadedBytes >= minSizeBytes;
+				const ok = exists && (downloadedBytes >= minSizeBytes || sizeOnDisk >= minSizeBytes);
 				if (ok) {
 					return filePath;
 				}

@@ -125,7 +125,10 @@ export class MoviesService {
 		const movie = await this.findOne(id, userId, undefined, {
 			skipTorrentEnrich: true,
 		});
-		await this.torrentActivity.deactivateForUser(userId, movie.id, hash);
+		const stopped = await this.torrentActivity.deactivateForUser(userId, movie.id, hash);
+		if (stopped) {
+			this.streamSvc.teardownHlsSession(movie.id, hash);
+		}
 		return { hash };
 	}
 

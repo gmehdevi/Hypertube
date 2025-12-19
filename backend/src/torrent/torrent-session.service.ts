@@ -78,11 +78,11 @@ export class TorrentSessionService {
    * user leaves, the torrent is paused in qBittorrent.
    * Called by /v1/movies/:id/torrent-activity/:hash (DELETE).
    */
-  async deactivateForUser(userId: string, movieId: string, hash: string): Promise<void> {
+  async deactivateForUser(userId: string, movieId: string, hash: string): Promise<boolean> {
     const key = this.makeKey(userId, movieId);
     const entry = this.activity.get(hash);
     if (!entry) {
-      return;
+      return false;
     }
 
     if (entry.viewers.has(key)) {
@@ -100,7 +100,10 @@ export class TorrentSessionService {
         await this.torrents.pauseTorrent(hash);
       } catch (err: any) {
       }
+      return true;
     }
+
+    return false;
   }
 
   /**

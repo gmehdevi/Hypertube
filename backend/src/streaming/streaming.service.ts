@@ -35,6 +35,17 @@ export class StreamingService {
   private cleanupTimer = setInterval(() => {
     this.cleanupStaleHlsSessions().catch(() => {});
   }, 60_000);
+  teardownHlsSession(movieId: string, torrentHash: string) {
+    const key = `${movieId}-${torrentHash}`;
+    const session = this.hlsSessions.get(key);
+    if (!session) return;
+    try {
+      session.ffmpeg.kill('SIGKILL');
+    } catch {
+    }
+    this.hlsSessions.delete(key);
+    fs.promises.rm(session.dir, { recursive: true, force: true }).catch(() => {});
+  }
 
   // Direct HTTP streaming with Range support, used by /movies/:id/stream.
   // Frontend currently uses HLS, but this remains available for completeness.
@@ -133,9 +144,11 @@ export class StreamingService {
       if (authToken) qs.set('token', authToken);
       if (typeof torrentIndex === 'number') qs.set('torrentIndex', String(torrentIndex));
       const querySuffix = qs.toString();
-      const manifest = querySuffix
-        ? manifestWithEnd.replace(/^(.*segment_\d+\.ts)$/gm, `$1?${querySuffix}`)
-        : manifestWithEnd;
+      const manifest = manifestWithEnd.replace(/^(.*segment_\d+\.ts)$/gm, (line) => {
+        const filename = line.trim().split('/').pop() || line.trim();
+        const prefix = `stream/${filename}`;
+        return querySuffix ? `${prefix}?${querySuffix}` : prefix;
+      });
 
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
       res.setHeader('Cache-Control', 'no-cache');
@@ -357,21 +370,21 @@ export class StreamingService {
   private async ensureHlsSession(key: string, filePath: string): Promise<HlsSession> {
     const existing = this.hlsSessions.get(key);
     if (existing) {
-      if (existing.filePath !== filePath) {
-        try {
-          existing.ffmpeg.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
-        this.hlsSessions.delete(key);
-        try {
-          await fs.promises.rm(existing.dir, { recursive: true, force: true });
-        } catch {
-          // ignore cleanup errors
-        }
-      } else {
+      const dead = existing.ffmpeg.exitCode !== null;
+      if (!dead && existing.filePath === filePath) {
         existing.lastAccess = Date.now();
         return existing;
+      }
+      try {
+        existing.ffmpeg.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      this.hlsSessions.delete(key);
+      try {
+        await fs.promises.rm(existing.dir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup errors
       }
     }
 

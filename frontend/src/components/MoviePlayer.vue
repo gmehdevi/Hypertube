@@ -106,6 +106,10 @@ const streamError = ref<string | null>(null);
 const hasInitializedTorrent = ref(false);
 const noTorrentSources = ref(false);
 const hasAppliedResume = ref(false);
+// Track the latest torrent start so a stop call can wait for the hash
+// even if activation is still in flight.
+let pendingStartPromise: Promise<string | null> | null = null;
+let activityToken = 0;
 
 const { request, api, authToken } = useApi();
 const { t } = useI18n();
@@ -225,11 +229,12 @@ const buildDirectUrl = () => {
   return `${streamBase.value}?${params.toString()}`;
 };
 
-const startTorrentActivity = async () => {
-  if (!authToken.value) return;
-  if (selectedTorrentIndex.value == null) return;
+const startTorrentActivity = async (): Promise<string | null> => {
+  if (!authToken.value) return null;
+  if (selectedTorrentIndex.value == null) return null;
+  const token = ++activityToken;
   const idx = selectedTorrentIndex.value;
-  const res = await request<{ hash: string }>(
+  const startPromise = request<{ hash: string }>(
     'post',
     `/movies/${props.movieId}/torrent-activity`,
     {
@@ -237,8 +242,14 @@ const startTorrentActivity = async () => {
       params: { lang: i18n.global.locale.value },
     },
   );
-  activeTorrentHash.value = res?.hash || null;
-  if (!activeTorrentHash.value) {
+  pendingStartPromise = startPromise.then((res) => {
+    if (token !== activityToken) return null;
+    activeTorrentHash.value = res?.hash || null;
+    return activeTorrentHash.value;
+  });
+
+  const hash = await pendingStartPromise;
+  if (!hash) {
     noTorrentSources.value = true;
     streamError.value = t('movie.noTorrents');
   } else {
@@ -246,17 +257,29 @@ const startTorrentActivity = async () => {
     streamError.value = null;
   }
   emit('streamError', streamError.value);
+  if (pendingStartPromise && token === activityToken) {
+    pendingStartPromise = null;
+  }
+  return hash || null;
 };
 
 const stopTorrentActivity = async () => {
   if (!authToken.value) return;
-  if (!activeTorrentHash.value) return;
-  const hash = activeTorrentHash.value;
+  const token = ++activityToken;
+  let hash = activeTorrentHash.value;
+  if (!hash && pendingStartPromise) {
+    // If a start is still in-flight, wait for it so we can stop the right torrent.
+    hash = await pendingStartPromise;
+  }
+  if (!hash) return;
   activeTorrentHash.value = null;
   await request(
     'delete',
     `/movies/${props.movieId}/torrent-activity/${encodeURIComponent(hash)}`,
   );
+  if (pendingStartPromise && token === activityToken) {
+    pendingStartPromise = null;
+  }
 };
 
 const stopVideoPlayback = () => {
