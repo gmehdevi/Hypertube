@@ -182,9 +182,21 @@ export class StreamingService {
       const sessionKey = `${movie.id}-${torrentHash}`;
       const session = await this.ensureHlsSession(sessionKey, filePath);
       const segmentPath = path.join(session.dir, segmentName);
-      await this.waitForFile(segmentPath, 15_000);
+      let targetPath = segmentPath;
+      try {
+        await this.waitForFile(segmentPath, 15_000);
+      } catch {
+        // If ffmpeg already exited, restart the session to regenerate segments from the current file.
+        if (session.ffmpeg.exitCode !== null) {
+          const restarted = await this.ensureHlsSession(sessionKey, filePath, true);
+          targetPath = path.join(restarted.dir, segmentName);
+          await this.waitForFile(targetPath, 20_000);
+        } else {
+          throw new Error('segment wait timed out');
+        }
+      }
 
-      const stat = await fs.promises.stat(segmentPath);
+      const stat = await fs.promises.stat(targetPath);
       if (!stat.isFile() || stat.size <= 0) {
         if (!res.headersSent) {
           return res.status(204).end();
@@ -197,7 +209,7 @@ export class StreamingService {
         'Content-Length': stat.size,
         'Cache-Control': 'no-cache',
       });
-      fs.createReadStream(segmentPath).pipe(res);
+      fs.createReadStream(targetPath).pipe(res);
       session.lastAccess = Date.now();
     } catch (err: any) {
       if (!res.headersSent) res.status(204).end();
@@ -367,24 +379,29 @@ export class StreamingService {
     });
   }
 
-  private async ensureHlsSession(key: string, filePath: string): Promise<HlsSession> {
+  private async ensureHlsSession(key: string, filePath: string, forceRestart = false): Promise<HlsSession> {
     const existing = this.hlsSessions.get(key);
-    if (existing) {
+    if (existing && !forceRestart) {
       const dead = existing.ffmpeg.exitCode !== null;
-      if (!dead && existing.filePath === filePath) {
+      if (existing.filePath === filePath) {
         existing.lastAccess = Date.now();
+        // If ffmpeg already finished, keep serving existing segments.
         return existing;
       }
-      try {
-        existing.ffmpeg.kill('SIGKILL');
-      } catch {
-        // ignore
+    }
+
+    if (existing && (forceRestart || existing.filePath !== filePath)) {
+      const dead = existing.ffmpeg.exitCode !== null;
+      if (!dead) {
+        try {
+          existing.ffmpeg.kill('SIGKILL');
+        } catch {
+        }
       }
       this.hlsSessions.delete(key);
       try {
         await fs.promises.rm(existing.dir, { recursive: true, force: true });
       } catch {
-        // ignore cleanup errors
       }
     }
 
@@ -429,9 +446,12 @@ export class StreamingService {
       }
     });
 
-    ffmpeg.on('close', (code) => {
-      this.hlsSessions.delete(key);
-      fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+    ffmpeg.on('close', () => {
+      // Keep session data and segments so late requests can still be served.
+      const session = this.hlsSessions.get(key);
+      if (session) {
+        session.lastAccess = Date.now();
+      }
     });
 
     const session: HlsSession = {
