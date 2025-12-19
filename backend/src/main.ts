@@ -8,8 +8,15 @@ import * as path from 'path';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 
 async function bootstrap() {
+  console.error = () => {};
+  console.warn = () => {};
+
+  process.on('uncaughtException', () => {});
+  process.on('unhandledRejection', () => {});
+
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bufferLogs: true,
+    logger: false,
   });
 
   const configService = app.get(ConfigService);

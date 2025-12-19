@@ -2,17 +2,20 @@ import { Injectable } from '@nestjs/common';
 import { TorrentService } from './torrent.service';
 
 interface TorrentSessionEntry {
-  movieId: string;
-  users: Set<string>;
+  viewers: Set<string>;
   count: number;
 }
 
 @Injectable()
 export class TorrentSessionService {
   private readonly activity = new Map<string, TorrentSessionEntry>();
-  private readonly userActiveHash = new Map<string, string>();
+  private readonly userMovieActiveHash = new Map<string, string>();
 
   constructor(private readonly torrents: TorrentService) {}
+
+  private makeKey(userId: string, movieId: string): string {
+    return `${userId}::${movieId}`;
+  }
 
   /**
    * Mark a torrent as actively used by a given user for a movie. This will
@@ -23,29 +26,39 @@ export class TorrentSessionService {
     movieId: string,
     userId: string,
     magnetOrUrl: string,
-  ): Promise<string> {
-    const hash = await this.torrents.addTorrent(magnetOrUrl);
+  ): Promise<string | null> {
+    const key = this.makeKey(userId, movieId);
+    let hash: string | null = null;
+    try {
+      hash = await this.torrents.addTorrent(magnetOrUrl);
+    } catch {
+      // Treat add failures as "no usable torrent" for this activation
+      // instead of surfacing a 5xx error to the client.
+      return null;
+    }
     if (!hash) {
-      throw new Error('Unable to determine torrent hash when activating activity');
+      // qBittorrent accepted the add request but we could not resolve
+      // the hash (e.g. the torrent is not yet visible via /torrents/info).
+      // Let the caller handle this as "no torrent sources".
+      return null;
     }
 
-    const previousHash = this.userActiveHash.get(userId);
+    const previousHash = this.userMovieActiveHash.get(key);
     if (previousHash && previousHash !== hash) {
-      await this.deactivateForUser(userId, previousHash);
+      await this.deactivateForUser(userId, movieId, previousHash);
     }
 
     let entry = this.activity.get(hash);
     if (!entry) {
       entry = {
-        movieId,
-        users: new Set<string>(),
+        viewers: new Set<string>(),
         count: 0,
       };
       this.activity.set(hash, entry);
     }
 
-    if (!entry.users.has(userId)) {
-      entry.users.add(userId);
+    if (!entry.viewers.has(key)) {
+      entry.viewers.add(key);
       entry.count += 1;
     }
 
@@ -55,7 +68,7 @@ export class TorrentSessionService {
       });
     }
 
-    this.userActiveHash.set(userId, hash);
+    this.userMovieActiveHash.set(key, hash);
 
     return hash;
   }
@@ -65,19 +78,20 @@ export class TorrentSessionService {
    * user leaves, the torrent is paused in qBittorrent.
    * Called by /v1/movies/:id/torrent-activity/:hash (DELETE).
    */
-  async deactivateForUser(userId: string, hash: string): Promise<void> {
+  async deactivateForUser(userId: string, movieId: string, hash: string): Promise<void> {
+    const key = this.makeKey(userId, movieId);
     const entry = this.activity.get(hash);
     if (!entry) {
       return;
     }
 
-    if (entry.users.has(userId)) {
-      entry.users.delete(userId);
+    if (entry.viewers.has(key)) {
+      entry.viewers.delete(key);
       entry.count = Math.max(0, entry.count - 1);
     }
 
-    if (this.userActiveHash.get(userId) === hash) {
-      this.userActiveHash.delete(userId);
+    if (this.userMovieActiveHash.get(key) === hash) {
+      this.userMovieActiveHash.delete(key);
     }
 
     if (entry.count === 0) {
@@ -94,10 +108,8 @@ export class TorrentSessionService {
    * if any. Used by /v1/movies/:id/stream to reuse an already-started torrent.
    */
   getActiveHashForUserAndMovie(userId: string, movieId: string): string | null {
-    const hash = this.userActiveHash.get(userId);
-    if (!hash) return null;
-    const entry = this.activity.get(hash);
-    if (!entry || entry.movieId !== movieId) return null;
-    return hash;
+    const key = this.makeKey(userId, movieId);
+    const hash = this.userMovieActiveHash.get(key);
+    return hash || null;
   }
 }

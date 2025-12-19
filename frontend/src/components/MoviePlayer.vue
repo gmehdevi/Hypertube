@@ -93,6 +93,7 @@ const emit = defineEmits<{
 
 const streamUrl = ref<string | null>(null);
 const hlsInstance = ref<Hls | null>(null);
+const useHls = ref(true);
 const selectedTorrentIndex = ref<number | null>(null);
 const selectedSubtitleLang = ref<string | null>(null);
 const selectedSubtitleId = ref<string | null>(null);
@@ -206,13 +207,22 @@ const selectBestTorrentIndex = (torrents: MovieDetail['torrents'] | undefined | 
   return bestIndex;
 };
 
-const buildStreamUrl = () => {
+const buildHlsUrl = () => {
   if (!authToken.value) return null;
   const params = new URLSearchParams({ token: authToken.value });
   if (selectedTorrentIndex.value != null) {
     params.set('torrentIndex', String(selectedTorrentIndex.value));
   }
   return `${streamBase.value}.m3u8?${params.toString()}`;
+};
+
+const buildDirectUrl = () => {
+  if (!authToken.value) return null;
+  const params = new URLSearchParams({ token: authToken.value });
+  if (selectedTorrentIndex.value != null) {
+    params.set('torrentIndex', String(selectedTorrentIndex.value));
+  }
+  return `${streamBase.value}?${params.toString()}`;
 };
 
 const startTorrentActivity = async () => {
@@ -347,7 +357,7 @@ const waitForStreamReady = async (): Promise<boolean> => {
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
-      const res = await request<{ ready: boolean }>(
+      const res = await request<{ ready: boolean; stalled?: boolean }>(
         'get',
         `/movies/${props.movieId}/stream/check`,
         { params: paramsBase },
@@ -413,6 +423,22 @@ const attachStream = () => {
 
   const src = streamUrl.value;
 
+  // When not using HLS, always attach the stream URL directly and
+  // avoid going through Hls.js or native HLS manifest handling.
+  if (!useHls.value) {
+    if (hlsInstance.value) {
+      hlsInstance.value.destroy();
+      hlsInstance.value = null;
+    }
+    el.src = src;
+    el.load();
+    const duration = movieDurationSeconds.value;
+    if (duration) {
+      applyFixedDuration(el, duration, null);
+    }
+    return;
+  }
+
   const canPlayNative = el.canPlayType('application/vnd.apple.mpegurl');
 
   if (canPlayNative && !Hls.isSupported()) {
@@ -444,10 +470,30 @@ const attachStream = () => {
       applyFixedDuration(el, duration, hls);
     }
     
-    hls.on(Hls.Events.ERROR, (_, data) => {
+    hls.on(Hls.Events.ERROR, async (_, data) => {
       if (data?.fatal) {
-        streamError.value = t('movie.streamFailed');
-        emit('streamError', streamError.value);
+        // On fatal HLS errors, first try a direct progressive stream
+        // as a fallback before surfacing an error to the user.
+        stopVideoPlayback();
+        if (!authToken.value || selectedTorrentIndex.value == null) {
+          streamUrl.value = null;
+          streamError.value = t('movie.streamFailed');
+          emit('streamError', streamError.value);
+          return;
+        }
+        const direct = buildDirectUrl();
+        if (!direct) {
+          streamUrl.value = null;
+          streamError.value = t('movie.streamFailed');
+          emit('streamError', streamError.value);
+          return;
+        }
+        useHls.value = false;
+        streamUrl.value = direct;
+        streamError.value = null;
+        emit('streamError', null);
+        await nextTick();
+        attachStream();
       }
     });
     hlsInstance.value = hls;
@@ -480,6 +526,7 @@ const onVideoError = (event: Event) => {
 const startStreamingForSelectedTorrent = async () => {
   stopVideoPlayback();
   streamUrl.value = null;
+  useHls.value = true;
 
   try {
     await stopTorrentActivity();
@@ -516,14 +563,18 @@ const startStreamingForSelectedTorrent = async () => {
 
   const ready = await waitForStreamReady();
   if (!ready) {
-    streamError.value = t('movie.streamFailed');
-    emit('streamError', streamError.value);
-    return;
+    // As a last resort, attempt to start the stream anyway; the
+    // backend will still guard against unreadable files and the
+    // HLS/direct fallback will handle decode issues.
   }
 
+  // At this point we are going to attempt streaming; ensure any
+  // previous "no torrent sources" state is cleared so the UI does not
+  // show a stale warning while a valid stream is being attached.
+  noTorrentSources.value = false;
   streamError.value = null;
   emit('streamError', null);
-  streamUrl.value = buildStreamUrl();
+  streamUrl.value = buildHlsUrl();
 };
 
 const refreshSubtitlesOnce = async () => {
@@ -617,7 +668,8 @@ watch(authToken, async (token) => {
     } catch {
       // ignore
     }
-    streamUrl.value = buildStreamUrl();
+    const url = useHls.value ? buildHlsUrl() : buildDirectUrl();
+    streamUrl.value = url;
     if (streamUrl.value) {
       await nextTick();
       attachStream();
@@ -625,30 +677,32 @@ watch(authToken, async (token) => {
   }
 });
 
+const beforeUnload = () => {
+  stopVideoPlayback();
+  // Proactively detach the media source so that the browser does not
+  // keep a streaming request alive during navigation/reload.
+  streamUrl.value = null;
+  const el = videoEl.value;
+  if (el) {
+    try {
+      el.removeAttribute('src');
+      el.load();
+    } catch {
+      // ignore teardown errors
+    }
+  }
+  stopTorrentActivity().catch(() => {});
+};
+
 onMounted(() => {
   refreshSubtitlesOnce().catch(() => {});
-  const beforeUnload = () => {
-    stopVideoPlayback();
-    // Proactively detach the media source so that the browser does not
-    // keep a streaming request alive during navigation/reload.
-    streamUrl.value = null;
-    const el = videoEl.value;
-    if (el) {
-      try {
-        el.removeAttribute('src');
-        el.load();
-      } catch {
-        // ignore teardown errors
-      }
-    }
-    stopTorrentActivity().catch(() => {});
-  };
   window.addEventListener('beforeunload', beforeUnload);
-  onUnmounted(() => {
-    stopVideoPlayback();
-    window.removeEventListener('beforeunload', beforeUnload);
-    stopTorrentActivity().catch(() => {});
-  });
+});
+
+onUnmounted(() => {
+  stopVideoPlayback();
+  window.removeEventListener('beforeunload', beforeUnload);
+  stopTorrentActivity().catch(() => {});
 });
 </script>
 

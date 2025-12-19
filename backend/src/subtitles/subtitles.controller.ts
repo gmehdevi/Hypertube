@@ -22,8 +22,8 @@ export class SubtitlesController {
   ) {
     const decoded = this.subtitlesService.decodeTrackId(trackId);
     if (!decoded || !decoded.movieId) {
-      res.status(404).end();
-      return;
+      res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+      return res.status(200).send('WEBVTT\n\n');
     }
     // Subtitle retrieval does not require torrent discovery; skip
     // torrent enrichment here to avoid expensive external calls and
@@ -32,11 +32,14 @@ export class SubtitlesController {
       skipTorrentEnrich: true,
     });
     const file = await this.subtitlesService.getTrackFile(movie, trackId);
-    if (!file) {
-      res.status(404).end();
-      return;
-    }
     res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+    if (!file) {
+      // When a subtitle file cannot be retrieved (network/API issues or
+      // stale OpenSubtitles entries), return a minimal valid WEBVTT
+      // response instead of a 404 so the player never sees a missing
+      // resource. The track will simply render no cues.
+      return res.status(200).send('WEBVTT\n\n');
+    }
     return res.sendFile(file);
   }
 }

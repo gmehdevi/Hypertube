@@ -3,6 +3,7 @@
     <v-col cols="12" md="8">
       <v-card v-if="!movieLoading && movie">
         <MoviePlayer
+          :key="movieId"
           :movie-id="movieId"
           :movie="movie"
           @statusUpdated="applyStatusUpdate"
@@ -186,7 +187,7 @@
 
 
 <script setup lang="ts">
-import { onMounted, ref, computed, watch } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute } from 'vue-router';
 import { useApi } from '../composables/useApi';
@@ -207,7 +208,7 @@ const streamError = ref<string | null>(null);
 const { request } = useApi();
 const { t } = useI18n();
 
-const movieId = route.params.id as string;
+const movieId = computed(() => route.params.id as string);
 const fallbackPoster = 'https://placehold.co/400x600?text=Hypertube';
 
 const movieMetaParts = computed(() => {
@@ -251,7 +252,7 @@ const submitComment = async () => {
   if (!newComment.value.trim() || commentSubmitting.value) return;
   commentError.value = null;
   commentSubmitting.value = true;
-  const created = await request<CommentDTO>('post', `/movies/${movieId}/comments`, {
+  const created = await request<CommentDTO>('post', `/movies/${movieId.value}/comments`, {
     data: { comment: newComment.value },
   });
   commentSubmitting.value = false;
@@ -265,14 +266,14 @@ const submitComment = async () => {
 
 const loadComments = async () => {
   commentsLoading.value = true;
-  const res = await request<CommentDTO[]>('get', `/movies/${movieId}/comments`);
+  const res = await request<CommentDTO[]>('get', `/movies/${movieId.value}/comments`);
   comments.value = res || [];
   commentsLoading.value = false;
 };
 
 const loadMovie = async () => {
   movieLoading.value = true;
-  const data = await request<MovieDetail>('get', `/movies/${movieId}`, {
+  const data = await request<MovieDetail>('get', `/movies/${movieId.value}`, {
     params: { lang: i18n.global.locale.value },
   });
 
@@ -291,7 +292,7 @@ const applyStatusUpdate = (status: UserMovieStatus | null) => {
 };
 
 const toggleFavorite = async () => {
-  const status = await request<UserMovieStatus>('patch', `/movies/${movieId}/status`, {
+  const status = await request<UserMovieStatus>('patch', `/movies/${movieId.value}/status`, {
     data: {
       favorite: !isFavorite.value,
     },
@@ -299,10 +300,14 @@ const toggleFavorite = async () => {
   applyStatusUpdate(status);
 };
 
-onMounted(() => {
-  loadMovie();
-  loadComments();
-});
+watch(
+  () => movieId.value,
+  () => {
+    loadMovie();
+    loadComments();
+  },
+  { immediate: true },
+);
 
 watch(
   () => i18n.global.locale.value,

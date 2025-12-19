@@ -4,6 +4,7 @@ import * as FormData from 'form-data';
 import { ConfigService } from '@nestjs/config';
 import * as path from 'path';
 import * as fs from 'fs';
+import { createHash } from 'crypto';
 import {
 	probePlayableFile as probePlayableFileHelper,
 	waitForPlayableFile as waitForPlayableFileHelper,
@@ -115,6 +116,7 @@ export class TorrentService {
 		await this.ensureSession();
 
 		const isMagnet = magnetOrUrl.startsWith('magnet:');
+		const category = this.buildCategoryForSource(magnetOrUrl);
 
 		let hashFromMagnet: string | null = null;
 		if (isMagnet) {
@@ -123,6 +125,7 @@ export class TorrentService {
 				try {
 					const existing = await this.getTorrentByHash(hashFromMagnet);
 					if (existing) {
+						// Ensure streaming flags are set on reused torrents.
 						await this.configureTorrentForStreaming(hashFromMagnet);
 						return hashFromMagnet;
 					}
@@ -130,9 +133,6 @@ export class TorrentService {
 				}
 			}
 		}
-
-		// torrent-change: use a single reusable category instead of creating many throwaway ones
-		const category = 'Hypertube';
 
 		if (isMagnet) {
 			const payload = new URLSearchParams({
@@ -143,12 +143,17 @@ export class TorrentService {
 				category,
 			});
 
-			await this.api.post('/torrents/add', payload.toString(), {
+			const res = await this.api.post('/torrents/add', payload.toString(), {
 				headers: {
 					'Content-Type': 'application/x-www-form-urlencoded',
 					...this.authHeaders,
 				},
+				// Treat 200 (added) and 409 (already exists) as success.
+				validateStatus: () => true,
 			});
+			if (res.status !== 200 && res.status !== 409) {
+				throw new Error(`/torrents/add (magnet) failed with HTTP ${res.status}`);
+			}
 		} else {
 			try {
 				const fileRes = await axios.get(magnetOrUrl, {
@@ -164,12 +169,19 @@ export class TorrentService {
 				form.append('firstLastPiecePriority', 'true');
 				form.append('category', category);
 
-				await this.api.post('/torrents/add', form, {
+				const res = await this.api.post('/torrents/add', form, {
 					headers: {
 						...form.getHeaders(),
 						...this.authHeaders,
 					},
+					// Treat 200 (added) and 409 (already exists) as success so
+					// that we can always fall back to discovering the torrent
+					// via the deterministic category below.
+					validateStatus: () => true,
 				});
+				if (res.status !== 200 && res.status !== 409) {
+					throw new Error(`/torrents/add (.torrent) failed with HTTP ${res.status}`);
+				}
 			} catch (err: any) {
 				throw err;
 			}
@@ -201,13 +213,21 @@ export class TorrentService {
 		return null;
 	}
 
+	private buildCategoryForSource(source: string): string {
+		try {
+			const h = createHash('sha1').update(source).digest('hex');
+			return `Hypertube-${h.slice(0, 16)}`;
+		} catch {
+			return 'Hypertube';
+		}
+	}
+
 	// Used by /v1/movies/:id/stream and /v1/movies/:id/torrent-activity (forces sequential download).
 	async enableSequentialDownload(hash: string) {
 		await this.ensureSession();
-
 		try {
 			const torrent = await this.getTorrentByHash(hash);
-			const seqValue = torrent?.seq_dl ?? torrent?.seqDL;
+			const seqValue = (torrent as any)?.seq_dl ?? (torrent as any)?.seqDL;
 			const isSequential =
 				seqValue === true ||
 				seqValue === 'true' ||
@@ -226,6 +246,7 @@ export class TorrentService {
 					'Content-Type': 'application/x-www-form-urlencoded',
 					...this.authHeaders,
 				},
+				validateStatus: () => true,
 			},
 		);
 		return true;
@@ -234,6 +255,19 @@ export class TorrentService {
 	// Used by /v1/movies/:id/stream and /v1/movies/:id/torrent-activity (prioritizes first/last pieces).
 	async enableFirstLastPiecePriority(hash: string) {
 		await this.ensureSession();
+		try {
+			const torrent = await this.getTorrentByHash(hash);
+			const raw = (torrent as any)?.f_l_piece_prio ?? (torrent as any)?.fLPiecePrio;
+			const enabled =
+				raw === true ||
+				raw === 'true' ||
+				raw === 1;
+			if (enabled) {
+				return true;
+			}
+		} catch {
+		}
+
 		await this.api.post(
 			'/torrents/toggleFirstLastPiecePrio',
 			new URLSearchParams({ hashes: hash }).toString(),
@@ -242,6 +276,7 @@ export class TorrentService {
 					'Content-Type': 'application/x-www-form-urlencoded',
 					...this.authHeaders,
 				},
+				validateStatus: () => true,
 			},
 		);
 		return true;
@@ -350,6 +385,39 @@ export class TorrentService {
 		});
 		const list = Array.isArray(res.data) ? res.data : [];
 		return list[0] || null;
+	}
+
+	/**
+	 * Lightweight health snapshot for a torrent, used by the streaming
+	 * layer to detect stalled downloads (e.g. no seeds and no progress).
+	 */
+	async getTorrentHealth(
+		hash: string,
+	): Promise<{ state: string; progress: number; seeds: number; peers: number } | null> {
+		try {
+			const info = await this.getTorrentByHash(hash);
+			if (!info) return null;
+			const state = String((info as any).state || '');
+			const progress =
+				typeof (info as any).progress === 'number'
+					? (info as any).progress
+					: 0;
+			const seeds =
+				typeof (info as any).num_seeds === 'number'
+					? (info as any).num_seeds
+					: typeof (info as any).num_complete === 'number'
+					? (info as any).num_complete
+					: 0;
+			const peers =
+				typeof (info as any).num_leechs === 'number'
+					? (info as any).num_leechs
+					: typeof (info as any).num_incomplete === 'number'
+					? (info as any).num_incomplete
+					: 0;
+			return { state, progress, seeds, peers };
+		} catch {
+			return null;
+		}
 	}
 
 	private async findTorrentByCategory(category: string): Promise<any | null> {

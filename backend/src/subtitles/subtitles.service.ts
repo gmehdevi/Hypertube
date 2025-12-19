@@ -8,6 +8,7 @@ import type { SubtitleTrack } from '@hypertube/shared/types';
 import {
   buildPreferredLangs,
   decodeTrackId as decodeTrackIdUtil,
+  encodeTrackId,
   pathExists,
   srtToVtt as srtToVttUtil,
   buildSubtitleSearchTitle,
@@ -240,7 +241,7 @@ export class SubtitlesService {
             release ||
             `file_${fileId}`;
 
-          const id = this.encodeTrackId('opensubtitles', {
+          const id = encodeTrackId('opensubtitles', {
             movieId: movie.id,
             lang: langCode,
             detail: name,

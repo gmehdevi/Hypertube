@@ -31,7 +31,15 @@ export async function probePlayableFile(
 				? (target as any).progress
 				: 0;
 		const downloadedBytes = Math.floor(progress * target.size);
+		// Treat a file as playable as soon as either:
+		// - it has reached a minimum number of bytes, or
+		// - it is essentially fully downloaded (progress ≥ 99%), which
+		//   ensures small videos (< 4MB) are never stuck in "not ready".
 		const minSizeBytes = 4 * 1024 * 1024;
+		const fullyDownloaded =
+			target.size > 0 &&
+			progress >= 0.99 &&
+			downloadedBytes >= target.size * 0.95;
 
 		let exists = false;
 		try {
@@ -41,7 +49,7 @@ export async function probePlayableFile(
 			exists = false;
 		}
 
-		const ready = exists && downloadedBytes >= minSizeBytes;
+		const ready = exists && (downloadedBytes >= minSizeBytes || fullyDownloaded);
 		return ready ? { ready: true, path: filePath } : { ready: false };
 	} catch (err: any) {
 		return { ready: false };

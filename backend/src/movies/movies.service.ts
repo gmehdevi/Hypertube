@@ -98,7 +98,7 @@ export class MoviesService {
 		userId: string,
 		torrentIndex: number,
 		lang?: string,
-	) {
+	): Promise<{ hash: string | null }> {
 		const movie = await this.findOne(id, userId, lang);
 		const torrents = movie.torrents || [];
 		if (!Number.isInteger(torrentIndex) || torrentIndex < 0 || torrentIndex >= torrents.length) {
@@ -109,16 +109,23 @@ export class MoviesService {
 		if (!link) {
 			throw new NotFoundException('Selected torrent has no magnet/url');
 		}
-		try {
-			const hash = await this.torrentActivity.activateForUser(movie.id, userId, link);
-			return { hash };
-		} catch (err: any) {
-			throw err;
-		}
+		const hash = await this.torrentActivity.activateForUser(movie.id, userId, link);
+		// When no hash can be obtained (e.g. qBittorrent did not
+		// materialise the torrent yet), surface a null hash instead of
+		// throwing so that the frontend can treat this as "no torrents"
+		// without triggering a server error.
+		return { hash: hash ?? null };
 	}
 
 	async deactivateTorrentActivity(id: string, userId: string, hash: string) {
-		await this.torrentActivity.deactivateForUser(userId, hash);
+		// Resolve the canonical internal movie identifier so that the
+		// torrent session key matches the one used during activation.
+		// This is important for movies whose public route uses a slug
+		// while their internal ID is a UUID.
+		const movie = await this.findOne(id, userId, undefined, {
+			skipTorrentEnrich: true,
+		});
+		await this.torrentActivity.deactivateForUser(userId, movie.id, hash);
 		return { hash };
 	}
 
@@ -133,7 +140,7 @@ export class MoviesService {
 		userId?: string,
 		lang?: string,
 		torrentIndex?: number,
-	): Promise<{ ready: boolean }> {
+	): Promise<{ ready: boolean; stalled?: boolean }> {
 		const movie = await this.findOne(id, userId, lang);
 
 		let activeHash: string | null = null;
@@ -146,7 +153,10 @@ export class MoviesService {
 		}
 
 		const probe = await this.streamSvc.probeReady(movie, activeHash);
-		return { ready: Boolean(probe?.ready) };
+		return {
+			ready: Boolean(probe?.ready),
+			stalled: probe?.stalled || undefined,
+		};
 	}
 
 	async stream(
