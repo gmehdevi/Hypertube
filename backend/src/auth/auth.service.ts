@@ -44,7 +44,6 @@ export class AuthService {
       if (err?.code === '23505' || err?.message?.includes('already exists')) {
         throw new ConflictException('User with same email or username already exists');
       }
-      console.error('Registration failed:', err);
       throw err;
     }
   }

@@ -64,16 +64,27 @@ const { request } = useApi();
 const fallbackPoster = (title: string) => `https://placehold.co/400x600?text=${encodeURIComponent(title)}`;
 
 const loadTopMovies = async () => {
+  const lang = i18n.global.locale.value;
+
   const res = await request<Paginated<MovieSummary>>('get', '/movies', {
     params: {
       page: 1,
-      pageSize: 10,
-      lang: i18n.global.locale.value,
+      pageSize: 12,
+      lang,
+      source: 'both',
     },
   });
-  if (res?.items) {
-    topMovies.value = res.items;
+
+  const items = res?.items ?? [];
+  // Randomize order so TMDb and Internet Archive results are mixed.
+  const shuffled = [...items];
+  for (let i = shuffled.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
   }
+  // Ensure we display a multiple of 4 movies as required.
+  const count = Math.floor(shuffled.length / 4) * 4 || shuffled.length;
+  topMovies.value = shuffled.slice(0, count);
 };
 
 onMounted(loadTopMovies);

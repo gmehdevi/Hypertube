@@ -5,7 +5,7 @@
     hide-details
     density="compact"
     variant="outlined"
-    style="max-width: 150px"
+    :style="{ maxWidth: isCompact ? '80px' : '150px' }"
     prepend-inner-icon="mdi-translate"
     @update:model-value="changeLanguage"
   />
@@ -16,18 +16,29 @@ import { computed, ref, watch } from 'vue';
 import type { UserProfile } from '@hypertube/shared/types';
 import { useApi } from '../composables/useApi';
 import { setLocalePreference, setUserProfile, useAuth } from '../composables/useAuth';
+import { useDisplay } from 'vuetify';
 
 const { user } = useAuth();
 const { request } = useApi();
-
-const languageOptions = [
-  { title: 'English', value: 'en' },
-  { title: 'Français', value: 'fr' },
-];
+const { mdAndUp } = useDisplay();
 
 const selected = ref<'en' | 'fr'>('en');
 
 const preferred = computed(() => user.value?.preferredLanguage || null);
+
+const isCompact = computed(() => !mdAndUp.value);
+
+const languageOptions = computed(() =>
+  isCompact.value
+    ? [
+        { title: 'EN', value: 'en' },
+        { title: 'FR', value: 'fr' },
+      ]
+    : [
+        { title: 'English', value: 'en' },
+        { title: 'Français', value: 'fr' },
+      ],
+);
 
 watch(
   preferred,

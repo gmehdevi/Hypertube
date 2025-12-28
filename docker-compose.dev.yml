@@ -7,17 +7,22 @@ services:
       - .env
     environment:
       POSTGRES_HOST: db
-      MOVIES_PATH: /downloads
+      MOVIES_PATH: /var/movies
       QBITTORRENT_HOST: qbittorrent
       QBITTORRENT_PORT: 8080
 
     depends_on:
       - db
       - qbittorrent
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/v1/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     volumes:
       - ./backend:/app/backend
       - ./shared:/app/shared
-      - movies-data:/downloads
+      - movies-data:/var/movies
     ports:
       - "3000:3000"
 
@@ -35,3 +40,6 @@ services:
       - ./shared:/app/shared
     ports:
       - "5173:5173"
+    depends_on:
+      backend-dev:
+        condition: service_healthy

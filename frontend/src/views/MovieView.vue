@@ -2,33 +2,14 @@
   <v-row>
     <v-col cols="12" md="8">
       <v-card v-if="!movieLoading && movie">
-        <v-responsive aspect-ratio="16/9">
-          <video
-            v-if="streamUrl"
-            ref="videoEl"
-            controls
-            class="w-100 h-100"
-            @ended="markWatched"
-            @timeupdate="onProgress"
-            @error="handleVideoError"
-            @loadstart="handleVideoLoadStart"
-          >
-            <source :src="streamUrl" />
-            <track
-              v-for="lang in movie?.subtitleLanguages || []"
-              :key="lang"
-              kind="subtitles"
-              :src="`${subtitleBase}/${lang}`"
-              :label="lang.toUpperCase()"
-              :srclang="lang"
-            />
-            Your browser does not support the video tag.
-          </video>
-          <v-sheet v-else class="d-flex align-center justify-center bg-grey-lighten-3">
-            <span class="text-medium-emphasis">{{ t('movie.loadingStream') }}</span>
-          </v-sheet>
-        </v-responsive>
-        <v-card-text>
+        <MoviePlayer
+          :key="movieId"
+          :movie-id="movieId"
+          :movie="movie"
+          @statusUpdated="applyStatusUpdate"
+          @streamError="streamError = $event"
+        />
+        <v-card-text class="pb-0">
           <div class="d-flex justify-space-between align-center">
             <div>
               <h1 class="text-h5 mb-1">{{ movie?.title }}</h1>
@@ -67,6 +48,8 @@
               {{ t('movie.watched') }}
             </v-chip>
           </div>
+          <div class="mt-3 d-flex flex-column ga-2">
+          </div>
         </v-card-text>
       </v-card>
       <v-skeleton-loader
@@ -87,25 +70,6 @@
             {{ movie?.synopsis || t('movie.noSynopsis') }}
           </div>
 
-          <div>
-            <div class="text-caption text-medium-emphasis mb-2">
-              {{ t('movie.subtitlesLabel') }}
-            </div>
-            <div class="d-flex flex-wrap ga-2">
-              <v-chip
-                v-for="lang in movie?.subtitleLanguages || []"
-                :key="lang"
-                size="small"
-                variant="outlined"
-                color="primary"
-              >
-                {{ lang.toUpperCase() }}
-              </v-chip>
-              <span v-if="!movie?.subtitleLanguages?.length" class="text-medium-emphasis text-caption">
-                {{ t('movie.subtitlesNone') }}
-              </span>
-            </div>
-          </div>
           <div class="mt-4 d-flex justify-space-between align-center">
             <div v-if="hasCastOrCrew">
               <div class="text-subtitle-2 font-weight-medium mb-1">
@@ -153,6 +117,14 @@
       <v-card>
         <v-card-title>{{ t('movie.comments') }}</v-card-title>
         <v-card-text>
+          <v-alert
+            v-if="streamError"
+            type="warning"
+            variant="tonal"
+            class="mb-4"
+          >
+            {{ streamError }}
+          </v-alert>
           <v-skeleton-loader
             v-if="commentsLoading"
             type="list-item-two-line"
@@ -166,7 +138,7 @@
               <template #prepend>
                 <v-avatar size="40">
                   <v-img
-                    :src="comment.author?.avatarUrl || defaultAvatar"
+                    :src="avatarSrc(comment.author?.avatarUrl)"
                     alt="avatar"
                   />
                 </v-avatar>
@@ -192,7 +164,8 @@
           <v-btn
             color="primary"
             class="mt-2"
-            :disabled="newComment.length === 0 || loading"
+            :disabled="newComment.length === 0 || commentSubmitting"
+            :loading="commentSubmitting"
             @click="submitComment"
           >
             {{ t('movie.postComment') }}
@@ -214,43 +187,30 @@
 
 
 <script setup lang="ts">
-import { onMounted, ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute } from 'vue-router';
 import { useApi } from '../composables/useApi';
-import type { CommentDTO, MovieDetail, UserMovieStatus, LanguageCode } from '@hypertube/shared/types';
+import { avatarSrc } from '../utils/avatar';
+import type { CommentDTO, MovieDetail, UserMovieStatus } from '@hypertube/shared/types';
 import { i18n } from '../i18n';
+import MoviePlayer from '../components/MoviePlayer.vue';
 
 const route = useRoute();
 const movie = ref<MovieDetail | null>(null);
 const newComment = ref('');
 const comments = ref<CommentDTO[]>([]);
 const commentError = ref<string | null>(null);
-const streamUrl = ref<string | null>(null);
-const videoEl = ref<HTMLVideoElement | null>(null);
-const lastProgressUpdate = ref(0);
 const movieLoading = ref(false);
 const commentsLoading = ref(false);
-const defaultAvatar = 'https://placehold.co/80x80?text=User';
-const videoRetryCount = ref(0);
-const maxVideoRetries = 30;
+const streamError = ref<string | null>(null);
 
-const { request, api, loading, authToken } = useApi();
+const { request } = useApi();
 const { t } = useI18n();
 
-const movieId = route.params.id as string;
+const movieId = computed(() => route.params.id as string);
 const fallbackPoster = 'https://placehold.co/400x600?text=Hypertube';
 
-const tokenQuery = computed(() =>
-  authToken.value ? `?token=${encodeURIComponent(authToken.value)}` : ''
-);
-
-const streamBase = computed(
-  () => `${api.defaults.baseURL}/movies/${movieId}/stream`
-);
-const subtitleBase = computed(
-  () => `${api.defaults.baseURL}/movies/${movieId}/subtitles`
-);
 const movieMetaParts = computed(() => {
   const parts: string[] = [];
   if (movie.value?.year) {
@@ -273,17 +233,7 @@ const movieMetaParts = computed(() => {
 });
 
 const movieLanguages = computed(() => {
-  const codes = movie.value?.languages || [];
-  const archiveLangs = movie.value?.archiveMetadata?.languages || [];
-  if (!archiveLangs.length) return codes;
-  const merged = [...codes];
-  archiveLangs.forEach((lang) => {
-    const label = String(lang) as LanguageCode;
-    if (!merged.includes(label) && label.trim()) {
-      merged.push(label);
-    }
-  });
-  return merged;
+  return movie.value?.languages || [];
 });
 const archiveMeta = computed(() => movie.value?.archiveMetadata || null);
 
@@ -296,11 +246,16 @@ const isFavorite = computed(() => Boolean(movie.value?.userStatus?.favorite));
 
 
 
+const commentSubmitting = ref(false);
+
 const submitComment = async () => {
+  if (!newComment.value.trim() || commentSubmitting.value) return;
   commentError.value = null;
-  const created = await request<CommentDTO>('post', `/movies/${movieId}/comments`, {
-    data: { content: newComment.value },
+  commentSubmitting.value = true;
+  const created = await request<CommentDTO>('post', `/movies/${movieId.value}/comments`, {
+    data: { comment: newComment.value },
   });
+  commentSubmitting.value = false;
   if (created) {
     comments.value = [created, ...comments.value];
     newComment.value = '';
@@ -311,105 +266,21 @@ const submitComment = async () => {
 
 const loadComments = async () => {
   commentsLoading.value = true;
-  const res = await request<CommentDTO[]>('get', `/movies/${movieId}/comments`);
+  const res = await request<CommentDTO[]>('get', `/movies/${movieId.value}/comments`);
   comments.value = res || [];
   commentsLoading.value = false;
 };
 
-const refreshSubtitlesOnce = async () => {
-  const refreshed = await request<MovieDetail>('get', `/movies/${movieId}`, {
-    params: { lang: i18n.global.locale.value },
-  });
-  if (refreshed && movie.value) {
-    movie.value = {
-      ...movie.value,
-      ...refreshed,
-      subtitleLanguages: refreshed.subtitleLanguages || [],
-    };
-  }
-};
-
-const handleVideoError = (event: Event) => {
-  console.error('Video error:', event);
-  const video = videoEl.value;
-  if (!video) return;
-
-  // Si le backend n'est pas encore prêt, retry après quelques secondes
-  if (videoRetryCount.value < maxVideoRetries) {
-    videoRetryCount.value++;
-    console.log(`Retrying video load (attempt ${videoRetryCount.value}/${maxVideoRetries})...`);
-    setTimeout(() => {
-      if (video && streamUrl.value) {
-        video.load(); // Force reload
-      }
-    }, 1000);
-  }
-};
-
-const handleVideoLoadStart = () => {
-  console.log('Video load started', {
-    streamUrl: streamUrl.value,
-    hasVideo: !!videoEl.value,
-    videoSrc: videoEl.value?.currentSrc,
-  });
-  videoRetryCount.value = 0; // Reset retry count on successful load start
-};
-
-const waitForStreamReady = async (maxAttempts = 30): Promise<boolean> => {
-  const url = `${streamBase.value}${tokenQuery.value}`;
-  
-  for (let i = 0; i < maxAttempts; i++) {
-    try {
-      console.log(`Checking if stream is ready (attempt ${i + 1}/${maxAttempts})...`);
-      const response = await fetch(url, {
-        method: 'HEAD',
-        headers: authToken.value ? { Authorization: `Bearer ${authToken.value}` } : {},
-      });
-      
-      if (response.ok || response.status === 206) {
-        console.log('Stream is ready!');
-        return true;
-      }
-      
-      console.log(`Stream not ready yet (status ${response.status}), retrying...`);
-    } catch (error) {
-      console.log('Stream check failed:', error);
-    }
-    
-    // Attendre 1 secondes avant de réessayer
-    await new Promise(resolve => setTimeout(resolve, 1000));
-  }
-  
-  console.error('Stream failed to become ready after', maxAttempts, 'attempts');
-  return false;
-};
-
 const loadMovie = async () => {
   movieLoading.value = true;
-  const data = await request<MovieDetail>('get', `/movies/${movieId}`, {
+  const data = await request<MovieDetail>('get', `/movies/${movieId.value}`, {
     params: { lang: i18n.global.locale.value },
   });
 
   if (data) {
     movie.value = data;
-
-    // Ne pas définir streamUrl immédiatement - attendre que le backend soit prêt
-    console.log('Waiting for stream to be ready...');
-    const isReady = await waitForStreamReady();
-    
-    if (isReady) {
-      const url = `${streamBase.value}${tokenQuery.value}`;
-      console.log('Setting streamUrl:', url);
-      streamUrl.value = url;
-    } else {
-      console.error('Could not start stream - backend not ready');
-    }
-
-    if (!data.subtitleLanguages || data.subtitleLanguages.length === 0) {
-      setTimeout(() => {
-        refreshSubtitlesOnce().catch(() => {});
-      }, 5000);
-    }
+  } else {
+    streamError.value = t('movie.loadFailed');
   }
   movieLoading.value = false;
 };
@@ -421,7 +292,7 @@ const applyStatusUpdate = (status: UserMovieStatus | null) => {
 };
 
 const toggleFavorite = async () => {
-  const status = await request<UserMovieStatus>('patch', `/movies/${movieId}/status`, {
+  const status = await request<UserMovieStatus>('patch', `/movies/${movieId.value}/status`, {
     data: {
       favorite: !isFavorite.value,
     },
@@ -429,29 +300,19 @@ const toggleFavorite = async () => {
   applyStatusUpdate(status);
 };
 
-const markWatched = async () => {
-  const status = await request<UserMovieStatus>('patch', `/movies/${movieId}/status`, {
-    data: { watched: true },
-  });
-  applyStatusUpdate(status);
-};
+watch(
+  () => movieId.value,
+  () => {
+    loadMovie();
+    loadComments();
+  },
+  { immediate: true },
+);
 
-const onProgress = async (event: Event) => {
-  const el = event.target as HTMLVideoElement;
-  if (!el?.currentTime) return;
-  if (el.currentTime - lastProgressUpdate.value < 15 && !el.ended) return;
-  lastProgressUpdate.value = el.currentTime;
-  const status = await request<UserMovieStatus>('patch', `/movies/${movieId}/status`, {
-    data: {
-      watched: el.currentTime / (el.duration || 1) > 0.9,
-      progressSeconds: Math.round(el.currentTime),
-    },
-  });
-  applyStatusUpdate(status);
-};
-
-onMounted(() => {
-  loadMovie();
-  loadComments();
-});
+watch(
+  () => i18n.global.locale.value,
+  () => {
+    loadMovie();
+  },
+);
 </script>

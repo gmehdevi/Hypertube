@@ -7,6 +7,7 @@ USERNAME="${QBITTORRENT_USERNAME:-admin}"
 PASSWORD="${QBITTORRENT_PASSWORD:-adminadmin}"
 PUID="${PUID:-1000}"
 PGID="${PGID:-1000}"
+MOVIES_PATH="${MOVIES_PATH:-/var/movies}"
 
 mkdir -p "${CONFIG_DIR}"
 chmod 755 "${CONFIG_DIR}"
@@ -30,7 +31,7 @@ fi
 
 echo "[custom-init] ensuring WebUI credentials are provisioned"
 CONFIG_PATH="${CONF_FILE}" PYTHONUNBUFFERED=1 \
-USERNAME="${USERNAME}" PASSWORD="${PASSWORD}" \
+USERNAME="${USERNAME}" PASSWORD="${PASSWORD}" MOVIES_PATH="${MOVIES_PATH}" \
 python3 <<'PY'
 import base64
 import configparser
@@ -42,6 +43,7 @@ import secrets
 conf_path = pathlib.Path(os.environ["CONFIG_PATH"])
 username = os.environ.get("USERNAME", "admin")
 password = os.environ.get("PASSWORD", "adminadmin")
+movies_path = os.environ.get("MOVIES_PATH", "/var/movies")
 
 config = configparser.RawConfigParser()
 config.optionxform = str
@@ -62,6 +64,15 @@ value = "@ByteArray({}:{})".format(
 )
 config.set("Preferences", "WebUI\\Username", username)
 config.set("Preferences", "WebUI\\Password_PBKDF2", value)
+config.set("Preferences", "Downloads\\SavePath", movies_path)
+# Enable a global ratio limit that pauses torrents once they finish
+# seeding, without removing them. ratio=0 with action=0 means "pause
+# immediately after completion".
+config.set("Preferences", "Bittorrent\\MaxRatioEnabled", "true")
+config.set("Preferences", "Bittorrent\\MaxRatio", "0")
+config.set("Preferences", "Bittorrent\\MaxRatioAction", "0")
+config.set("Preferences", "Bittorrent\\MaxSeedingMinutesEnabled", "false")
+config.set("Preferences", "Bittorrent\\MaxSeedingMinutes", "-1")
 config.set("LegalNotice", "Accepted", "true")
 
 with conf_path.open("w") as fp:
@@ -70,3 +81,8 @@ PY
 
 chown "${PUID}:${PGID}" "${CONF_FILE}"
 chmod 600 "${CONF_FILE}"
+
+# Ensure the movies download directory exists and is writable by the qBittorrent user.
+mkdir -p "${MOVIES_PATH}"
+chown -R "${PUID}:${PGID}" "${MOVIES_PATH}"
+chmod 775 "${MOVIES_PATH}"

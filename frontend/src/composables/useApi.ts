@@ -9,6 +9,60 @@ const api = axios.create({
 
 export const authToken = ref<string | null>(localStorage.getItem(AUTH_TOKEN_KEY));
 
+type JwtPayload = {
+  exp?: number;
+  [key: string]: unknown;
+};
+
+function decodeJwt(token: string): JwtPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const payload = atob(parts[1].replace(/-/g, '+').replace(/_/g, '/'));
+    return JSON.parse(payload) as JwtPayload;
+  } catch {
+    return null;
+  }
+}
+
+let refreshPromise: Promise<void> | null = null;
+
+async function refreshTokenIfNeeded(apiInstance = api) {
+  const token = authToken.value;
+  if (!token) return;
+  const payload = decodeJwt(token);
+  if (!payload?.exp) return;
+  const now = Date.now() / 1000;
+  const remaining = payload.exp - now;
+  // Only refresh when the token is close to expiry (e.g. less than 5 minutes left).
+  if (remaining > 5 * 60) return;
+
+  if (refreshPromise) {
+    await refreshPromise;
+    return;
+  }
+
+  refreshPromise = (async () => {
+    try {
+      const res = await apiInstance.post<{ accessToken: string }>(
+        '/auth/refresh',
+      );
+      const newToken = res.data?.accessToken;
+      if (newToken) {
+        setAuthToken(newToken);
+      } else {
+        setAuthToken(null);
+      }
+    } catch {
+      setAuthToken(null);
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+
+  await refreshPromise;
+}
+
 api.interceptors.request.use((config) => {
   if (authToken.value) {
     config.headers = {
@@ -47,6 +101,9 @@ export function useApi() {
     loading.value = true;
     error.value = null;
     try {
+      if (authToken.value) {
+        await refreshTokenIfNeeded(api);
+      }
       const response = await api.request<TResponse>({ method, url, data: options?.data, params: options?.params });
       return response.data;
     } catch (err) {

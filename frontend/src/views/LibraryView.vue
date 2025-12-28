@@ -4,7 +4,10 @@
       <v-card-text class="d-flex flex-column ga-3">
         <div class="d-flex ga-2 flex-wrap align-center justify-space-between w-100">
           <div class="d-flex ga-2 flex-wrap align-center">
-            <v-btn-toggle v-model="provider" density="comfortable">
+            <v-btn-toggle
+              v-model="provider"
+              density="comfortable"
+            >
               <v-btn value="tmdb" size="small">TMDb</v-btn>
               <v-btn value="archive" size="small">Internet Archive</v-btn>
             </v-btn-toggle>
@@ -44,29 +47,31 @@
           </div>
         </div>
 
-        <div class="d-flex ga-3 flex-wrap justify-center w-100">
-          <v-slider
-            v-model="minRating"
-            :min="0"
-            :max="10"
-            :step="0.5"
-            :label="t('common.minRating')"
-            :disabled="provider === 'archive'"
-            thumb-label
-            hide-details
-            class="flex-1"
-            style="max-width: 320px"
-          />
-          <v-range-slider
-            v-model="yearRange"
-            :min="1900"
-            :max="new Date().getFullYear() + 1"
-            step="1"
-            :label="t('common.yearRange')"
-            thumb-label
-            hide-details
-            class="flex-1"
-          />
+        <div class="d-flex flex-column ga-3 w-100">
+          <div class="d-flex ga-3 flex-wrap w-100">
+            <v-slider
+              v-model="minRating"
+              :min="0"
+              :max="10"
+              :step="0.5"
+              :label="t('common.minRating')"
+              thumb-label
+              hide-details
+              class="flex-1"
+            />
+          </div>
+          <div class="d-flex ga-3 flex-wrap justify-center w-100">
+            <v-range-slider
+              v-model="yearRange"
+              :min="1900"
+              :max="new Date().getFullYear() + 1"
+              step="1"
+              :label="t('common.yearRange')"
+              thumb-label
+              hide-details
+              class="flex-1"
+            />
+          </div>
         </div>
 
         <div class="d-flex ga-2 flex-wrap justify-center align-center w-100">
@@ -188,8 +193,8 @@ const { t } = useI18n();
 
 const fallbackPoster = (title: string) => `https://placehold.co/400x600?text=${encodeURIComponent(title)}`;
 
-const loadMovies = async (append = false) => {
-  if (loading.value || (append && !hasMore.value)) return;
+const loadMovies = async (append = false, ignoreLoading = false) => {
+  if (!ignoreLoading && (loading.value || (append && !hasMore.value))) return;
   const requestId = ++lastRequestId;
   loading.value = true;
   loadError.value = null;
@@ -201,7 +206,7 @@ const loadMovies = async (append = false) => {
       source: provider.value,
       sortBy: sortBy.value,
       order: sortOrder.value,
-      minRating: provider.value === 'archive' ? undefined : minRating.value || undefined,
+      minRating: minRating.value || undefined,
       minYear: yearRange.value ? yearRange.value[0] : undefined,
       maxYear: yearRange.value ? yearRange.value[1] : undefined,
       genre: genre.value || undefined,
@@ -231,7 +236,7 @@ const reload = () => {
   movies.value = [];
   page.value = 1;
   hasMore.value = true;
-  loadMovies();
+  loadMovies(false, true);
 };
 
 const setupObserver = () => {
@@ -262,16 +267,36 @@ watch(provider, () => {
   if (provider.value === 'archive') {
     minRating.value = 0;
   }
+  // When switching providers, reload immediately to avoid stale results.
+  if (reloadTimeout !== null) {
+    clearTimeout(reloadTimeout);
+    reloadTimeout = null;
+  }
+  reload();
 });
 
 onMounted(() => {
-  loadMovies();
+  loadMovies(false, true);
   setupObserver();
 });
 
 onBeforeUnmount(() => {
   observer?.disconnect();
 });
+
+// Reload the current page when the UI language changes so that
+// titles, metadata and provider-specific content match the selected
+// locale.
+watch(
+  () => i18n.global.locale.value,
+  () => {
+    if (reloadTimeout !== null) {
+      clearTimeout(reloadTimeout);
+      reloadTimeout = null;
+    }
+    reload();
+  },
+);
 
 const resetFilters = () => {
   provider.value = 'tmdb';

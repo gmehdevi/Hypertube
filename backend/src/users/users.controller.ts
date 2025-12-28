@@ -21,6 +21,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
 import * as path from 'path';
 import * as fs from 'fs';
+import { UserStatsService } from '../user-status/user-stats.service';
 
 const AVATAR_UPLOAD_DIR = path.join(process.cwd(), 'uploads', 'avatars');
 
@@ -33,17 +34,32 @@ const ensureAvatarDir = async () => {
   version: '1',
 })
 export class UsersController {
-  constructor(private readonly usersService: UsersService) {}
+  constructor(
+    private readonly usersService: UsersService,
+    private readonly userStatsService: UserStatsService,
+  ) {}
 
   @Get()
-  findAll() {
-    return this.usersService.findAll().then((users) => users.map((u) => this.usersService.sanitizePublic(u as User)));
+  async findAll() {
+    const users = await this.usersService.findAll();
+    // Public listing is restricted to basic information as described
+    // in the subject: id and username only.
+    return users.map((u) => ({
+      id: u.id,
+      username: u.username,
+    }));
   }
 
   @UseGuards(JwtAuthGuard)
   @Get('me')
   me(@CurrentUser() user: User) {
     return this.usersService.sanitize(user);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('me/stats')
+  async meStats(@CurrentUser() user: User) {
+    return this.userStatsService.forUser(user.id);
   }
 
   @Get(':id/public')
@@ -59,7 +75,18 @@ export class UsersController {
     if (!user) {
       throw new NotFoundException('User not found');
     }
-    return this.usersService.sanitize(user);
+    return {
+      id: user.id,
+      username: user.username,
+      email: user.email,
+      profilePictureUrl: user.avatarUrl ?? null,
+    };
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get(':id/stats')
+  async statsForUser(@Param('id') id: string) {
+    return this.userStatsService.forUser(id);
   }
 
   @UseGuards(JwtAuthGuard)

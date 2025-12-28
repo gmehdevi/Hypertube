@@ -19,6 +19,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
   async validate(payload: { sub: string; username: string }) {
     const user = await this.usersService.findById(payload.sub);
-    return user ? this.usersService.sanitize(user) : null;
+    if (!user) {
+      return null;
+    }
+    return this.usersService.sanitize(user);
   }
 }

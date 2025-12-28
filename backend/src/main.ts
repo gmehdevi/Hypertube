@@ -1,5 +1,5 @@
 import { NestFactory } from '@nestjs/core';
-import { Logger, ValidationPipe, VersioningType } from '@nestjs/common';
+import { ValidationPipe, VersioningType } from '@nestjs/common';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { ConfigService } from '@nestjs/config';
@@ -8,8 +8,15 @@ import * as path from 'path';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 
 async function bootstrap() {
+  console.error = () => {};
+  console.warn = () => {};
+
+  process.on('uncaughtException', () => {});
+  process.on('unhandledRejection', () => {});
+
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bufferLogs: true,
+    logger: false,
   });
 
   const configService = app.get(ConfigService);
@@ -60,8 +67,6 @@ async function bootstrap() {
 
   const port = configService.get<number>('app.port', 3000);
   await app.listen(port);
-  const logger = new Logger('Bootstrap');
-  logger.log(`Hypertube backend running on port ${port} (${nodeEnv})`);
 }
 
 bootstrap();

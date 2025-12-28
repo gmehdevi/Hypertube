@@ -15,9 +15,9 @@ export interface CommentDTO {
 
 export interface CommentCreatePayload {
   movieId: EntityId;
-  content: string;
+  comment: string;
 }
 
 export interface CommentUpdatePayload {
-  content: string;
+  comment: string;
 }

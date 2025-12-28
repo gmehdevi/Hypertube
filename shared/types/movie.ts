@@ -9,6 +9,7 @@ export interface CastMember {
 
 export interface TorrentVariant {
   source: string;
+  name?: string;
   quality?: string;
   type?: string;
   magnet?: string;

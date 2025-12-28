@@ -1,15 +1,16 @@
-import { Module } from '@nestjs/common';
-import { TypeOrmModule } from '@nestjs/typeorm';
+import { Module, forwardRef } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { Movie } from '../movies/entities/movie.entity';
 import { SubtitlesService } from './subtitles.service';
+import { SubtitlesController } from './subtitles.controller';
+import { MoviesModule } from '../movies/movies.module';
 
 @Module({
   imports: [
     ConfigModule,
-    TypeOrmModule.forFeature([Movie]),
+    forwardRef(() => MoviesModule),
   ],
   providers: [SubtitlesService],
+  controllers: [SubtitlesController],
   exports: [SubtitlesService], 
 })
 export class SubtitlesModule {}

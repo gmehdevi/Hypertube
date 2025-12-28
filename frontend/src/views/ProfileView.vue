@@ -54,6 +54,14 @@
           {{ error }}
         </v-alert>
       </v-form>
+
+      <v-divider v-if="hasStats" class="my-6" />
+
+      <UserStatsPanel
+        v-if="hasStats"
+        :stats="stats"
+        :loading="statsLoading"
+      />
     </v-card-text>
   </v-card>
 </template>
@@ -63,7 +71,10 @@ import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useAuth } from '../composables/useAuth';
 import { useApi } from '../composables/useApi';
+import { avatarSrc } from '../utils/avatar';
 import type { UserProfile } from '@hypertube/shared/types';
+import UserStatsPanel from '../components/UserStatsPanel.vue';
+import type { UserStats } from '@hypertube/shared/types';
 
 const username = ref('');
 const email = ref('');
@@ -84,7 +95,7 @@ const { t } = useI18n();
 
 const avatarPreview = computed(() => {
   if (avatarFile.value) return URL.createObjectURL(avatarFile.value);
-  return user.value?.avatarUrl || '';
+  return avatarSrc(user.value?.avatarUrl, 'large');
 });
 
 const validateAvatar = () => {
@@ -151,7 +162,31 @@ const save = async () => {
   }
 };
 
+const stats = ref<UserStats | null>(null);
+const statsLoading = ref(false);
+
+const hasStats = computed(() => {
+  const s = stats.value;
+  if (!s) return false;
+  if (s.totalWatchTimeSeconds > 0) return true;
+  if (s.completedMoviesCount > 0) return true;
+  if (s.rewatchCount > 0) return true;
+  if (s.topGenres?.length) return true;
+  if (s.recentMovies?.length) return true;
+  return false;
+});
+
+const loadStats = async () => {
+  statsLoading.value = true;
+  const res = await request<UserStats>('get', '/users/me/stats');
+  stats.value = res;
+  statsLoading.value = false;
+};
+
 onMounted(() => {
   hydrate(user.value as UserProfile | null);
+  loadStats().catch(() => {
+    statsLoading.value = false;
+  });
 });
 </script>

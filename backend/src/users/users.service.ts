@@ -6,9 +6,14 @@ import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { hashPassword } from '../common/utils/password.util';
 import { randomBytes } from 'crypto';
+import axios from 'axios';
+import * as fs from 'fs';
+import * as path from 'path';
 
 @Injectable()
 export class UsersService {
+  private readonly avatarUploadDir = path.join(process.cwd(), 'uploads', 'avatars');
+
   constructor(
     @InjectRepository(User)
     private readonly usersRepository: Repository<User>,
@@ -40,8 +45,6 @@ export class UsersService {
       if (err?.code === '23505') {
         throw new ConflictException('User with same email or username already exists');
       }
-      
-      console.error('UsersService.create unexpected error:', err);
       throw err;
     }
   }
@@ -119,6 +122,13 @@ export class UsersService {
   }): Promise<User> {
     const existingByProvider = await this.findByOAuth(params.provider, params.oauthId);
     if (existingByProvider) {
+      if (params.avatarUrl && params.avatarUrl !== existingByProvider.avatarUrl) {
+        const local = await this.ensureLocalAvatar(params.avatarUrl, existingByProvider.id);
+        if (local) {
+          existingByProvider.avatarUrl = local;
+          return this.usersRepository.save(existingByProvider);
+        }
+      }
       return existingByProvider;
     }
 
@@ -131,7 +141,12 @@ export class UsersService {
       } else if (params.provider === 'github') {
         user.githubId = params.oauthId;
       }
-      if (params.avatarUrl) user.avatarUrl = params.avatarUrl;
+      if (params.avatarUrl) {
+        const local = await this.ensureLocalAvatar(params.avatarUrl, user.id);
+        if (local) {
+          user.avatarUrl = local;
+        }
+      }
       return this.usersRepository.save(user);
     }
 
@@ -145,12 +160,20 @@ export class UsersService {
       passwordHash,
       firstName: params.firstName || username,
       lastName: params.lastName || params.provider,
-      avatarUrl: params.avatarUrl,
+      avatarUrl: undefined,
       oauth42Id: params.provider === '42' ? params.oauthId : undefined,
       googleId: params.provider === 'google' ? params.oauthId : undefined,
       githubId: params.provider === 'github' ? params.oauthId : undefined,
     });
-    return this.usersRepository.save(user);
+    const saved = await this.usersRepository.save(user);
+    if (params.avatarUrl) {
+      const local = await this.ensureLocalAvatar(params.avatarUrl, saved.id);
+      if (local) {
+        saved.avatarUrl = local;
+        await this.usersRepository.update(saved.id, { avatarUrl: local });
+      }
+    }
+    return saved;
   }
 
   async setPasswordResetToken(userId: string, tokenHash: string | null, expires: Date | null) {
@@ -195,6 +218,39 @@ export class UsersService {
 
     Object.assign(user, rest);
     return this.usersRepository.save(user);
+  }
+
+  private async ensureLocalAvatar(remoteUrl: string, userId: string): Promise<string | null> {
+    if (!remoteUrl) return null;
+    if (remoteUrl.startsWith('/uploads/')) {
+      return remoteUrl;
+    }
+    try {
+      await fs.promises.mkdir(this.avatarUploadDir, { recursive: true });
+    } catch {
+      // ignore directory errors; fall back to remote URL
+      return null;
+    }
+
+    try {
+      const res = await axios.get<ArrayBuffer>(remoteUrl, {
+        responseType: 'arraybuffer',
+        timeout: 8000,
+      });
+      const contentType = res.headers['content-type'] || '';
+      const ext =
+        contentType.includes('png') ? '.png' :
+        contentType.includes('jpeg') || contentType.includes('jpg') ? '.jpg' :
+        contentType.includes('webp') ? '.webp' :
+        path.extname(new URL(remoteUrl).pathname) || '.png';
+      const safeName = `${userId}-${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`;
+      const filePath = path.join(this.avatarUploadDir, safeName);
+      await fs.promises.writeFile(filePath, Buffer.from(res.data));
+      return `/uploads/avatars/${safeName}`;
+    } catch {
+      // Best-effort only; if download fails, keep using the remote URL
+      return null;
+    }
   }
 
   sanitize(user: User): Partial<User> {

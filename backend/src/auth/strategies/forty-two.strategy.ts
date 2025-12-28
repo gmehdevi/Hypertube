@@ -18,10 +18,13 @@ export class FortyTwoStrategy extends PassportStrategy(Strategy, '42') {
   }
 
   async validate(accessToken: string, refreshToken: string, profile: any) {
+    const raw = profile?._json ?? profile;
     const photo =
+      raw?.image?.versions?.medium ||
+      raw?.image?.link ||
       profile?.photos?.[0]?.value ||
-      profile?._json?.image_url_2x ||
-      profile?._json?.image_url ||
+      raw?.image_url_2x ||
+      raw?.image_url ||
       undefined;
 
     return this.authService.handleOAuthLogin('42', {

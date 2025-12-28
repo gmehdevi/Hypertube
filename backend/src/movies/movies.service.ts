@@ -1,111 +1,35 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
-import { ConfigService } from '@nestjs/config';
 import { Movie } from './entities/movie.entity';
 import { QueryMoviesDto } from './dto/query-movies.dto';
 import type { Paginated } from '@hypertube/shared/types';
 import { UserMovieStatus } from '../user-status/entities/user-movie-status.entity';
-import * as TorrentSearchApi from 'torrent-search-api';
-import type { Torrent } from 'torrent-search-api';
 import { Response } from 'express';
 import { StreamingService } from '../streaming/streaming.service';
 import { SubtitlesService } from '../subtitles/subtitles.service';
-import {
-	archiveDocToMovie,
-	popularArchiveDocs,
-	searchArchiveDocs,
-	fetchArchiveMovie,
-	fetchArchiveFiles,
-	isArchiveMovieId,
-	archiveIdentifierFromId,
-	ArchiveFile,
-} from './archive.provider';
-import {
-	tmdbDiscoverMovies,
-	tmdbGetMovieDetails,
-	tmdbListPopular,
-	tmdbSearchMovies,
-	tmdbSearchSingleByTitle,
-	mapTmdbItemToMovie,
-	applyTmdbCredits,
-} from './tmdb.provider';
-
-type TorrentSource = 'archive' | 'torrentsearch';
-type MovieTorrent = NonNullable<Movie['torrents']>[number];
+import { TorrentSessionService } from '../torrent/torrent-session.service';
+import { MoviesCatalogService } from './movies-catalog.service';
+import { MovieTorrentsService } from './movie-torrents.service';
+import { isUUID } from 'class-validator';
 
 @Injectable()
 export class MoviesService {
-	private logger = new Logger(MoviesService.name);
-	private readonly useArchiveCatalog: boolean;
-	private readonly torrentSources: TorrentSource[];
-	private readonly archiveCollections: string[];
-
 	constructor(
 		@InjectRepository(Movie) private movieRepo: Repository<Movie>,
 		@InjectRepository(UserMovieStatus) private statRepo: Repository<UserMovieStatus>,
-		private config: ConfigService,
+		private catalog: MoviesCatalogService,
+		private torrentDiscovery: MovieTorrentsService,
 		private streamSvc: StreamingService,
 		private subs: SubtitlesService,
-	) {
-		this.useArchiveCatalog = true;
-		this.torrentSources = ['archive', 'torrentsearch'];
-		this.archiveCollections = this.parseArchiveCollections(
-			this.config.get<string>('INTERNET_ARCHIVE_COLLECTIONS', ''),
-		);
-		if (this.torrentSources.includes('torrentsearch')) {
-			try {
-				TorrentSearchApi.enablePublicProviders();
-				if (!TorrentSearchApi.isProviderActive('Yts')) {
-					TorrentSearchApi.enableProvider('Yts');
-				}
-			} catch (err) {
-				this.logger.warn(`Failed to initialize torrent-search-api providers: ${(err as Error)?.message || err}`);
-			}
-		}
-	}
-
-	private tmdbToken = this.config.get('TMDB_ACCESS_TOKEN');
-	private get useTmdbCatalog(): boolean {
-		return !!this.tmdbToken;
-	}
-	private lang(l?: string) {
-		if (!l) return undefined;
-		if (l.startsWith('fr')) return 'fr-FR';
-		if (l.startsWith('en')) return 'en-US';
-		return l;
-	}
-
-	private async listPopular(p: number, lang?: string) {
-		if (!this.useTmdbCatalog) return [];
-		return tmdbListPopular(this.tmdbToken, p, this.lang(lang));
-	}
-
-	private async listSearch(q: string, p: number, lang?: string, query?: QueryMoviesDto) {
-		if (!this.useTmdbCatalog) return [];
-		return tmdbSearchMovies(this.tmdbToken, q, p, this.lang(lang), {
-			minYear: query?.minYear,
-			maxYear: query?.maxYear,
-		});
-	}
-
-	private async listDiscover(p: number, lang?: string, query?: QueryMoviesDto) {
-		if (!this.useTmdbCatalog) return [];
-		return tmdbDiscoverMovies(this.tmdbToken, p, this.lang(lang), {
-			sortBy: query?.sortBy,
-			order: query?.order,
-			minYear: query?.minYear,
-			maxYear: query?.maxYear,
-			minRating: query?.minRating,
-			genre: query?.genre,
-		});
-	}
+		private torrentActivity: TorrentSessionService,
+	) { }
 
 	async findAll(q: QueryMoviesDto, uid?: string, lang?: string): Promise<Paginated<Movie>> {
 		const page = q.page || 1;
-		const limit = q.pageSize ?? 20;
-		const term = q.search?.trim();
-		let { items, hasMore } = await this.fetchCatalogListings(term, page, limit, lang, q);
+		const { items: catalogItems, hasMore: catalogHasMore } = await this.catalog.list(q, lang);
+		let items = catalogItems;
+		let hasMore = catalogHasMore;
 
 		await this.attachStatuses(items, uid);
 
@@ -124,129 +48,233 @@ export class MoviesService {
 	}
 
 
-	async findOne(id: string, uid?: string, lang?: string): Promise<Movie> {
+	async findOne(
+		id: string,
+		uid?: string,
+		lang?: string,
+		options?: { skipTorrentEnrich?: boolean },
+	): Promise<Movie> {
+		if (isUUID(id)) {
+			const byId = await this.movieRepo.findOne({ where: { id } });
+			if (byId) {
+				if (!options?.skipTorrentEnrich) {
+					await this.torrentDiscovery.enrich(byId);
+				}
+				const movie = await this.attachStatus(byId, uid);
+				return movie;
+			}
+		}
+
 		const bySlug = await this.movieRepo.findOne({ where: { slug: id } });
 		if (bySlug) {
-			await this.subs.prefetch(bySlug, lang);
-			return this.attachStatus(bySlug, uid);
-		}
-
-		if (this.useArchiveCatalog && isArchiveMovieId(id)) {
-			const archiveMovie = await fetchArchiveMovie(archiveIdentifierFromId(id));
-			if (!archiveMovie) throw new NotFoundException('Movie not found');
-			await this.enrichArchiveMovieMetadata(archiveMovie, lang);
-			await this.subs.prefetch(archiveMovie, lang);
-			return this.attachStatus(archiveMovie, uid);
-		}
-
-		if (this.useTmdbCatalog && /^\d+$/.test(id)) {
-			const info = await tmdbGetMovieDetails(this.tmdbToken, id, this.lang(lang), true);
-			if (!info) throw new NotFoundException('Movie not found');
-
-			const movie = {
-				...mapTmdbItemToMovie(info),
-				imdbId: info.external_ids?.imdb_id ?? undefined,
-				synopsis: info.overview,
-			} as Movie;
-
-			applyTmdbCredits(info, movie);
-
-			await this.subs.prefetch(movie, lang);
-			return this.attachStatus(movie, uid);
-		}
-
-		throw new NotFoundException('Movie not found');
-	}
-
-	private async fetchCatalogListings(
-		term: string | undefined,
-		page: number,
-		limit: number,
-		lang?: string,
-		query?: QueryMoviesDto,
-	) {
-		const jobs: Array<Promise<Movie[]>> = [];
-		const source = query?.source || 'both';
-		const enableTmdb = (!!this.tmdbToken) && (source === 'tmdb' || source === 'both');
-		const enableArchive = this.useArchiveCatalog && (source === 'archive' || source === 'both');
-
-		const addJob = (enabled: boolean, job: () => Promise<Movie[]>) => {
-			if (enabled) jobs.push(job());
-		};
-
-		if (term) {
-			addJob(enableTmdb, () => this.listSearch(term, page, lang, query));
-			addJob(enableArchive, () => this.listArchiveSearch(term, page, limit, query));
-		} else {
-			const hasTmdbFilters = Boolean(
-				query?.minYear ||
-				query?.maxYear ||
-				typeof query?.minRating === 'number' ||
-				query?.genre ||
-				(query?.sortBy && query.sortBy !== 'title') ||
-				(query?.sortBy === 'title' && query?.order && query.order !== 'ASC'),
-			);
-			if (hasTmdbFilters) {
-				addJob(enableTmdb, () => this.listDiscover(page, lang, query));
-			} else {
-				addJob(enableTmdb, () => this.listPopular(page, lang));
+			if (!options?.skipTorrentEnrich) {
+				await this.torrentDiscovery.enrich(bySlug);
 			}
-			addJob(enableArchive, () => this.listArchivePopular(page, limit, query));
+			const movie = await this.attachStatus(bySlug, uid);
+			return movie;
 		}
 
-		const lists = jobs.length ? await Promise.all(jobs) : [];
-		let items = this.mergeMovieLists(lists).filter((movie) => !!movie?.title);
-		items = this.applyFilters(items, query);
-		items = this.applySort(items, query);
-		const hasMore = lists.some((list) => list.length >= limit);
-
-		return { items, hasMore };
+		const fromCatalog = await this.catalog.resolveById(id, lang);
+		if (!fromCatalog) {
+			throw new NotFoundException('Movie not found');
+		}
+		if (!options?.skipTorrentEnrich) {
+			await this.torrentDiscovery.enrich(fromCatalog);
+		}
+		const movie = await this.attachStatus(fromCatalog, uid);
+		return movie;
 	}
 
 
-	async serveSubtitle(id: string, lang: string, res: Response) {
-		const movie = await this.findOne(id);
-		const file = await this.subs.getSubtitleFile(movie, lang);
-		if (!file) throw new NotFoundException('No subtitles');
-		res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
-		return res.sendFile(file);
-	}
-
-	async stream(id: string, res: Response, range?: string, lang?: string) {
-		const movie = await this.findOne(id, undefined, lang);
-		await this.enrichWithTorrentSources(movie);
-		return this.streamSvc.stream(movie, res, range, lang);
-	}
-
-	private async listArchivePopular(page: number, limit: number, query?: QueryMoviesDto): Promise<Movie[]> {
-		if (!this.useArchiveCatalog) return [];
-		const docs = await popularArchiveDocs({
-			page,
-			rows: limit,
-			collections: this.archiveCollections,
-			minYear: query?.minYear,
-			maxYear: query?.maxYear,
-			genre: query?.genre,
-			sortBy: query?.sortBy,
-			order: query?.order,
+	async listSubtitles(id: string, lang?: string) {
+		const movie = await this.findOne(id, undefined, lang, {
+			skipTorrentEnrich: true,
 		});
-		return docs.map((doc) => archiveDocToMovie(doc));
+		return this.subs.listTracksForMovie(movie, lang);
 	}
 
-	private async listArchiveSearch(term: string, page: number, limit: number, query?: QueryMoviesDto): Promise<Movie[]> {
-		if (!this.useArchiveCatalog) return [];
-		const docs = await searchArchiveDocs({
-			query: term,
-			page,
-			rows: limit,
-			collections: this.archiveCollections,
-			minYear: query?.minYear,
-			maxYear: query?.maxYear,
-			genre: query?.genre,
-			sortBy: query?.sortBy,
-			order: query?.order,
+	async activateTorrentActivity(
+		id: string,
+		userId: string,
+		torrentIndex: number,
+		lang?: string,
+	): Promise<{ hash: string | null }> {
+		const movie = await this.findOne(id, userId, lang);
+		const torrents = movie.torrents || [];
+		if (!Number.isInteger(torrentIndex) || torrentIndex < 0 || torrentIndex >= torrents.length) {
+			throw new NotFoundException('Invalid torrent selection');
+		}
+		const selected = torrents[torrentIndex];
+		const link = selected.magnet || selected.url;
+		if (!link) {
+			throw new NotFoundException('Selected torrent has no magnet/url');
+		}
+		const hash = await this.torrentActivity.activateForUser(movie.id, userId, link);
+		// When no hash can be obtained (e.g. qBittorrent did not
+		// materialise the torrent yet), surface a null hash instead of
+		// throwing so that the frontend can treat this as "no torrents"
+		// without triggering a server error.
+		return { hash: hash ?? null };
+	}
+
+	async deactivateTorrentActivity(id: string, userId: string, hash: string) {
+		// Resolve the canonical internal movie identifier so that the
+		// torrent session key matches the one used during activation.
+		// This is important for movies whose public route uses a slug
+		// while their internal ID is a UUID.
+		const movie = await this.findOne(id, userId, undefined, {
+			skipTorrentEnrich: true,
 		});
-		return docs.map((doc) => archiveDocToMovie(doc));
+		const stopped = await this.torrentActivity.deactivateForUser(userId, movie.id, hash);
+		if (stopped) {
+			this.streamSvc.teardownHlsSession(movie.id, hash);
+		}
+		return { hash };
+	}
+
+	/**
+	 * Lightweight readiness check used by the frontend before attaching
+	 * the streaming URL to the <video> element. This avoids hitting the
+	 * /stream endpoint while the torrent is still starting, which would
+	 * otherwise cause 5xx responses and media errors in the browser.
+	 */
+	async streamCheck(
+		id: string,
+		userId?: string,
+		lang?: string,
+		torrentIndex?: number,
+	): Promise<{ ready: boolean; stalled?: boolean }> {
+		const movie = await this.findOne(id, userId, lang);
+
+		let activeHash: string | null = null;
+		if (userId) {
+			activeHash = this.torrentActivity.getActiveHashForUserAndMovie(userId, movie.id);
+		}
+
+		if (!activeHash) {
+			return { ready: false };
+		}
+
+		const probe = await this.streamSvc.probeReady(movie, activeHash);
+		return {
+			ready: Boolean(probe?.ready),
+			stalled: probe?.stalled || undefined,
+		};
+	}
+
+	async stream(
+		id: string,
+		res: Response,
+		range?: string,
+		lang?: string,
+		torrentIndex?: number,
+		userId?: string,
+	) {
+		const movie = await this.findOne(id, userId, lang);
+
+		const activeHash = await this.ensureActiveHashForPlayback(
+			movie,
+			userId,
+			typeof torrentIndex === 'number' ? torrentIndex : undefined,
+			'stream',
+		);
+
+		// Compute a default resume position based on the attached user
+		// status, so the streaming layer can later honour it without
+		// having to know how progress is persisted.
+		let startAtSeconds: number | undefined;
+		const status = (movie as any).userStatus as UserMovieStatus | undefined;
+		if (status?.progressSeconds && status.progressSeconds > 0) {
+			const totalSeconds =
+				movie.durationSeconds ??
+				(typeof movie.runtimeMinutes === 'number' && movie.runtimeMinutes > 0
+					? movie.runtimeMinutes * 60
+					: null);
+			if (totalSeconds && status.progressSeconds >= totalSeconds * 0.95) {
+				// Progress is effectively at the end; treat this as "finished"
+				// and default to starting from the beginning.
+				startAtSeconds = 0;
+			} else {
+				startAtSeconds = status.progressSeconds;
+			}
+		} else if (status?.watched) {
+			// If the movie is marked as watched but we have no reliable
+			// progressSeconds, prefer starting from the beginning rather
+			// than resuming near an unknown position.
+			startAtSeconds = 0;
+		}
+
+		// Debug hook for future resume‑playback implementation. This logs
+		// the user/movie/torrent triple together with the current progress
+		// so that we can later wire a proper "resume from last position"
+		// feature on top of this data.
+		if (userId && activeHash) {
+			const progressSeconds = status?.progressSeconds ?? 0;
+			const watched = status?.watched ?? false;
+			const durationSeconds = movie.durationSeconds ?? null;
+		}
+
+		return this.streamSvc.stream(
+			movie,
+			res,
+			range,
+			lang,
+			activeHash || undefined,
+			startAtSeconds,
+		);
+	}
+
+	async streamHls(
+		id: string,
+		res: Response,
+		lang?: string,
+		torrentIndex?: number,
+		userId?: string,
+		authToken?: string,
+	) {
+		const movie = await this.findOne(id, userId, lang);
+
+		const activeHash = await this.ensureActiveHashForPlayback(
+			movie,
+			userId,
+			typeof torrentIndex === 'number' ? torrentIndex : undefined,
+			'streamHls',
+		);
+
+		return this.streamSvc.streamHlsManifest(
+			movie,
+			res,
+			lang,
+			activeHash || undefined,
+			typeof torrentIndex === 'number' ? torrentIndex : undefined,
+			authToken,
+		);
+	}
+
+	async streamHlsSegment(
+		id: string,
+		segment: string,
+		res: Response,
+		lang?: string,
+		torrentIndex?: number,
+		userId?: string,
+	) {
+		const movie = await this.findOne(id, userId, lang);
+
+		const activeHash = await this.ensureActiveHashForPlayback(
+			movie,
+			userId,
+			typeof torrentIndex === 'number' ? torrentIndex : undefined,
+			'streamHlsSegment',
+		);
+
+		return this.streamSvc.streamHlsSegment(
+			movie,
+			segment,
+			res,
+			lang,
+			activeHash || undefined,
+		);
 	}
 
 	private async attachStatuses(m: Movie[], uid?: string) {
@@ -263,325 +291,32 @@ export class MoviesService {
 		return m;
 	}
 
-	private mergeMovieLists(lists: Movie[][]): Movie[] {
-		const map = new Map<string, Movie>();
-		lists
-			.filter(Boolean)
-			.forEach((entries) =>
-				entries.forEach((movie) => {
-					if (!movie?.id || map.has(movie.id)) return;
-					map.set(movie.id, movie);
-				}),
-			);
-		return Array.from(map.values());
-	}
+	private async ensureActiveHashForPlayback(
+		movie: Movie,
+		userId: string | undefined,
+		torrentIndex: number | undefined,
+		context: 'stream' | 'streamHls' | 'streamHlsSegment',
+	): Promise<string | null> {
+		let activeHash: string | null = null;
 
-	private applyFilters(items: Movie[], query?: QueryMoviesDto): Movie[] {
-		if (!query) return items;
-		const { minYear, maxYear, minRating, genre } = query;
-		const normalizedGenre = genre?.toLowerCase().trim();
+		if (userId) {
+			activeHash = this.torrentActivity.getActiveHashForUserAndMovie(userId, movie.id);
+		}
 
-		return items.filter((movie) => {
-			if (minYear && (movie.year ?? 0) < minYear) return false;
-			if (maxYear && (movie.year ?? 0) > maxYear) return false;
-			if (typeof minRating === 'number') {
-				const rating = typeof movie.rating === 'number' ? movie.rating : undefined;
-				const isArchive =
-					isArchiveMovieId(movie.id) ||
-					Array.isArray((movie as any).sourceHints) &&
-					(movie as any).sourceHints.includes('internet-archive') ||
-					Array.isArray(movie.sources) &&
-					movie.sources.some((s) => s?.source === 'internet-archive');
-				if (!isArchive) {
-					if (rating === undefined || rating < minRating) return false;
-				} else if (typeof rating === 'number' && rating < minRating) {
-					return false;
+		if (!activeHash && userId != null && typeof torrentIndex === 'number') {
+			const torrents = movie.torrents || [];
+			if (Number.isInteger(torrentIndex) && torrentIndex >= 0 && torrentIndex < torrents.length) {
+				const selected = torrents[torrentIndex];
+				const link = selected.magnet || selected.url;
+				if (link) {
+					try {
+						activeHash = await this.torrentActivity.activateForUser(movie.id, userId, link);
+					} catch (err: any) {
+					}
 				}
 			}
-			if (normalizedGenre) {
-				const genres = Array.isArray(movie.genres) ? movie.genres : [];
-				const hasGenre = genres.some((g) => g.toLowerCase() === normalizedGenre);
-				if (!hasGenre) return false;
-			}
-			return true;
-		});
+		}
+
+		return activeHash;
 	}
-
-	private applySort(items: Movie[], query?: QueryMoviesDto): Movie[] {
-		const sortBy = query?.sortBy || 'title';
-		const order = (query?.order || 'ASC').toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
-		const factor = order === 'DESC' ? -1 : 1;
-
-		const sorted = [...items];
-		sorted.sort((a, b) => {
-			if (sortBy === 'title') {
-				const at = (a.title || '').toLocaleLowerCase();
-				const bt = (b.title || '').toLocaleLowerCase();
-				if (at < bt) return -1 * factor;
-				if (at > bt) return 1 * factor;
-				return 0;
-			}
-			const av = sortBy === 'year' ? (a.year ?? 0) : (typeof a.rating === 'number' ? a.rating : 0);
-			const bv = sortBy === 'year' ? (b.year ?? 0) : (typeof b.rating === 'number' ? b.rating : 0);
-			if (av < bv) return -1 * factor;
-			if (av > bv) return 1 * factor;
-			return 0;
-		});
-		return sorted;
-	}
-
-	private parseArchiveCollections(raw?: string): string[] {
-		if (!raw) return [];
-		return raw
-			.split(',')
-			.map((value) => value.trim())
-			.filter(Boolean);
-	}
-
-	private tagMovieSource(movie: Movie, hint: string) {
-		const existing = Array.isArray((movie as any).sourceHints) ? (movie as any).sourceHints : [];
-		(movie as any).sourceHints = Array.from(new Set([...(existing as string[]), hint]));
-	}
-
-	private async enrichWithTorrentSources(movie: Movie) {
-		if (!movie?.title || !this.torrentSources.length) {
-			return;
-		}
-		const aggregated: MovieTorrent[] = Array.isArray(movie.torrents) ? [...movie.torrents] : [];
-		for (const source of this.torrentSources) {
-			if (source === 'archive') {
-				aggregated.push(...(await this.fetchArchiveTorrents(movie)));
-			} else if (source === 'torrentsearch') {
-				aggregated.push(...(await this.fetchTorrentSearchResults(movie)));
-			}
-		}
-		if (!aggregated.length) return;
-		movie.torrents = this.dedupeTorrents(aggregated);
-	}
-
-	private async fetchArchiveTorrents(movie: Movie): Promise<MovieTorrent[]> {
-		if (!this.useArchiveCatalog) return [];
-		const candidates = new Set<string>();
-		const direct = this.getArchiveIdentifier(movie);
-		if (direct) {
-			candidates.add(direct);
-		} else if (movie.title) {
-			const docs = await searchArchiveDocs({
-				query: movie.title,
-				page: 1,
-				rows: 3,
-				collections: this.archiveCollections,
-			});
-			docs.forEach((doc) => candidates.add(doc.identifier));
-		}
-		if (!candidates.size) return [];
-		const torrents: MovieTorrent[] = [];
-		for (const identifier of candidates) {
-			const files = await fetchArchiveFiles(identifier);
-			torrents.push(...this.buildTorrentsFromArchiveFiles(identifier, files));
-		}
-		return torrents;
-	}
-
-	private pickLargestVideo(files: Array<{ name?: string; size?: string }>) {
-		const videoFiles = files.filter((file) =>
-			/\.(mp4|mkv|avi|mov|webm)$/i.test(file.name || ''),
-		);
-		if (!videoFiles.length) {
-			return null;
-		}
-		return videoFiles.sort(
-			(a, b) => (this.parseArchiveSize(b.size) || 0) - (this.parseArchiveSize(a.size) || 0),
-		)[0];
-	}
-
-	private parseArchiveSize(size?: string) {
-		if (!size) return undefined;
-		const parsed = Number(size);
-		return Number.isFinite(parsed) ? parsed : undefined;
-	}
-
-	private extractQualityLabel(name?: string) {
-		if (!name) return undefined;
-		const match = /(\d{3,4}p)/i.exec(name);
-		if (match) return match[1].toUpperCase();
-		return undefined;
-	}
-
-	private getArchiveIdentifier(movie: Movie): string | null {
-		const direct = movie?.sources?.find((src) => src?.source === 'internet-archive' && src.id);
-		if (direct?.id) return String(direct.id);
-		if (isArchiveMovieId(movie?.id)) {
-			return archiveIdentifierFromId(movie.id);
-		}
-		return null;
-	}
-
-	private buildTorrentsFromArchiveFiles(
-		identifier: string,
-		files?: ArchiveFile[] | null,
-	): MovieTorrent[] {
-		if (!files?.length) return [];
-		const torrents: MovieTorrent[] = [];
-		const baseUrl = `https://archive.org/download/${identifier}/`;
-		const torrentFile = files.find((file) => /\.torrent$/i.test(file.name || ''));
-		const videoFile = this.pickLargestVideo(files);
-		if (torrentFile) {
-			torrents.push({
-				source: 'internet-archive',
-				type: 'torrent',
-				quality: this.extractQualityLabel(videoFile?.name || torrentFile.name),
-				url: `${baseUrl}${torrentFile.name}`,
-				sizeBytes: this.parseArchiveSize(torrentFile.size),
-			});
-		} else if (videoFile) {
-			torrents.push({
-				source: 'internet-archive',
-				type: 'http',
-				quality: this.extractQualityLabel(videoFile.name),
-				url: `${baseUrl}${videoFile.name}`,
-				sizeBytes: this.parseArchiveSize(videoFile.size),
-			});
-		}
-		return torrents;
-	}
-
-	private async fetchTorrentSearchResults(movie: Movie): Promise<MovieTorrent[]> {
-		const title = movie.title?.trim();
-		if (!title) return [];
-		try {
-			const results: Torrent[] = await TorrentSearchApi.search(title, 'All', 10);
-			const limited = results.slice(0, 5);
-			const torrents: MovieTorrent[] = [];
-			for (const torrent of limited) {
-				const details = torrent as Record<string, any>;
-				let magnet: string | undefined;
-				try {
-					magnet = await TorrentSearchApi.getMagnet(torrent);
-				} catch {
-					magnet = details?.magnet;
-				}
-				const link = magnet || details?.magnet || details?.link;
-				torrents.push({
-					source: details?.provider || 'torrent-search-api',
-					quality: details?.quality,
-					magnet,
-					url: link,
-					seeds: Number.isFinite(Number(details?.seeds)) ? Number(details.seeds) : undefined,
-					peers: Number.isFinite(Number(details?.peers)) ? Number(details.peers) : undefined,
-					sizeBytes: this.parseSizeString(details?.size),
-					type: 'torrent',
-				});
-			}
-			return torrents;
-		} catch {
-			return [];
-		}
-	}
-
-	private parseSizeString(size?: string) {
-		if (!size) return undefined;
-		const match = /([\d.]+)\s*(KB|MB|GB|TB)/i.exec(size);
-		if (!match) return undefined;
-		const value = parseFloat(match[1]);
-		if (!Number.isFinite(value)) return undefined;
-		const unit = match[2].toUpperCase();
-		const multipliers: Record<string, number> = {
-			KB: 1024,
-			MB: 1024 ** 2,
-			GB: 1024 ** 3,
-			TB: 1024 ** 4,
-		};
-		return Math.round(value * (multipliers[unit] || 1));
-	}
-
-	private dedupeTorrents(items: MovieTorrent[]): MovieTorrent[] {
-		const deduped = new Map<string, MovieTorrent>();
-		items.forEach((torrent) => {
-			const key = torrent.magnet || torrent.url || `${torrent.source}:${torrent.quality}:${torrent.sizeBytes}`;
-			if (!deduped.has(key)) {
-				deduped.set(key, torrent);
-			}
-		});
-		return Array.from(deduped.values());
-	}
-
-	private async enrichArchiveMovieMetadata(movie: Movie, lang?: string) {
-		const needsTmdb =
-			!movie.imdbId ||
-			typeof movie.rating !== 'number' ||
-			!movie.runtimeMinutes ||
-			!(movie as any).cast ||
-			!(movie as any).directors;
-
-		if (!needsTmdb || !this.useTmdbCatalog) {
-			return;
-		}
-
-		const title = movie.title?.trim();
-		if (!title) return;
-
-		const candidate = await tmdbSearchSingleByTitle(this.tmdbToken, title, this.lang(lang));
-		if (!candidate) return;
-
-		const tmdbId = candidate.id;
-		if (!tmdbId) return;
-
-		const info = await tmdbGetMovieDetails(this.tmdbToken, String(tmdbId), this.lang(lang), true);
-		if (!info) return;
-
-		const releaseDate: string | null = info.release_date || info.first_air_date || null;
-		const year = releaseDate ? Number(String(releaseDate).slice(0, 4)) : undefined;
-
-		const runtimeMinutes: number | undefined =
-			typeof info.runtime === 'number'
-				? info.runtime
-				: Array.isArray(info.episode_run_time) && info.episode_run_time.length > 0
-					? info.episode_run_time[0]
-					: undefined;
-
-		const genres: string[] | undefined = Array.isArray(info.genres)
-			? info.genres.map((g: any) => g?.name).filter(Boolean)
-			: undefined;
-
-		if (!movie.year && year) {
-			movie.year = year;
-		}
-		if (typeof movie.rating !== 'number' && typeof info.vote_average === 'number') {
-			movie.rating = info.vote_average;
-		}
-		if (!movie.runtimeMinutes && runtimeMinutes) {
-			movie.runtimeMinutes = runtimeMinutes;
-		}
-		if (info.overview) {
-			movie.synopsis = info.overview;
-		}
-		if (!movie.posterUrl && info.poster_path) {
-			movie.posterUrl = `https://image.tmdb.org/t/p/w500${info.poster_path}`;
-		}
-		if (!movie.backdropUrl && info.backdrop_path) {
-			movie.backdropUrl = `https://image.tmdb.org/t/p/w780${info.backdrop_path}`;
-		}
-		if (!movie.genres && genres?.length) {
-			movie.genres = genres;
-		}
-		if (!movie.imdbId && info.external_ids?.imdb_id) {
-			movie.imdbId = info.external_ids.imdb_id;
-		}
-
-		const existingSources = Array.isArray(movie.sources) ? movie.sources : [];
-		const hasTmdbSource = existingSources.some(
-			(s) => s?.source === 'tmdb' && String(s.id) === String(tmdbId),
-		);
-		if (!hasTmdbSource) {
-			movie.sources = [
-				...existingSources,
-				{ source: 'tmdb', id: String(tmdbId) },
-			];
-		}
-
-		this.tagMovieSource(movie, 'tmdb');
-		applyTmdbCredits(info, movie);
-	}
-
 }

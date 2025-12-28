@@ -1,6 +1,5 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { CommentsService } from './comments.service';
-import { CreateCommentDto } from './dto/create-comment.dto';
 import { UpdateCommentDto } from './dto/update-comment.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -14,9 +13,10 @@ export class CommentsController {
   constructor(private readonly commentsService: CommentsService) {}
 
   @Get('comments')
-  findLatest(@Query('limit') limit?: string) {
-    const numericLimit = limit ? parseInt(limit, 10) : undefined;
-    return this.commentsService.findLatest(numericLimit || 50);
+  findLatest(@Query('limit') limit?: string, @Query('page') page?: string) {
+    const numericLimit = limit ? Number.parseInt(limit, 10) : undefined;
+    const numericPage = page ? Number.parseInt(page, 10) : undefined;
+    return this.commentsService.findLatest(numericLimit || 50, numericPage || 1);
   }
 
   @Get('comments/:id')
@@ -28,12 +28,6 @@ export class CommentsController {
   @Get('movies/:movieId/comments')
   findForMovie(@Param('movieId') movieId: string) {
     return this.commentsService.findByMovie(movieId);
-  }
-
-  @UseGuards(JwtAuthGuard)
-  @Post('comments')
-  create(@Body() dto: CreateCommentDto, @CurrentUser() user: User) {
-    return this.commentsService.create(dto, user);
   }
 
   @UseGuards(JwtAuthGuard)
